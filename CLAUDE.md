@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phase 0 is done:** a command-line program that drives both agents. There is no daemon, database or UI yet.
+**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. There is no UI yet.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan, the current step.
@@ -23,10 +23,16 @@ cargo check --target x86_64-pc-windows-msvc     # Windows portability; there is 
 
 cargo run -- probe claude                       # nine checks against the real agent; also: probe codex
 cargo run -- probe codex --only 3,4 --record <folder>
-cargo run -- chat claude --mode ask             # try a session by hand
+cargo run -- chat claude --mode ask             # start a session through the daemon
+cargo run -- ls                                 # also: open <id>, stop <id>, remove-worktree <id>
+cargo run -- daemon stop                        # do this after changing the daemon, or the old one keeps running
 ```
 
 `probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent.
+
+Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents.
+
+`cargo test` also writes `app/src/daemon/api.ts` from the Rust types in `crates/core/src/api.rs`. Commit both together.
 
 ## Architecture
 
@@ -41,7 +47,9 @@ Daemon (Rust): owns agent processes, sessions, numbered event log, files, Git
         '-- terminals        -> herdr-core, or portable-pty as the fallback
 ```
 
-Planned layout: `core` (events, adapters, no UI code), `daemon`, `cli`, `app`. Only `crates/core` and `crates/cli` exist.
+Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app` comes in Part B.
+
+In the daemon, one task per session (`session.rs`) owns the agent, its open approvals and the clients that show it, so requests never race. `hub.rs` holds what sessions share.
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
@@ -58,11 +66,13 @@ Rules that shape most changes:
 
 ## Working with the agents
 
+- Agents get the environment of the user's login shell, never the daemon's own. Look programs up with `Environment::find`, because the wrapper crates search this process's `PATH`.
 - When Sente or a probe launches an agent, clean its environment first. A `claude` started from inside a Claude Code session inherits that session's ID and messaging token. The Phase 0 handoff lists the variables.
 - Do not use `claude --bare`. It ignores the subscription login.
 - Test agents only in throwaway repositories, and test herdr-core only in a separate `HC_SESSION`.
 - Remove account details from recorded sessions before saving them as test fixtures. `probe --record` does this, but read a new recording before adding it to `crates/core/tests/recordings`.
-- Codex saves every folder it opens as trusted in `~/.codex/config.toml`. Tests must pass their own trust level, as the probe does.
+- Codex saves every folder it opens as trusted in `~/.codex/config.toml`, unless it is given a trust level. The adapter gives one for that session only.
+- Agents reuse request IDs after a restart. Adapters make them unique, so that an old answer cannot reach a new request.
 - Claude Code, Codex and the crates that wrap them change weekly. Recheck version-specific behavior against the installed version.
 
 ## Splitting work on this repo into sessions

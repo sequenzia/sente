@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. Part A is in progress.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. Part B is next, starting with the sketch in step 7.
 
 ## Start here
 
@@ -146,6 +146,34 @@ Run `cargo test`, `cargo clippy` and the Windows check (without `app`) after eac
 10. **New session.** Pick a repository, agent, mode and model, and the current folder or a new worktree. Ask about trust here.
 11. **Close and quit.** Closing the window changes nothing for the agents. Quitting asks whether to keep running agents or stop them.
 12. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
+
+## Part A results
+
+Built on 2026-12-22. Everything in steps 1 to 6 works with both real agents, and the user confirmed two terminals on one session. Tested with Claude Code 2.1.357 and Codex 0.180.0.
+
+| Tested with real agents | Result |
+|---|---|
+| Two terminals on one session | Both show the same chat. An answer given in one shows in the other |
+| Daemon killed during a reply | No agent process left within 3 seconds, the session shows as interrupted, and the conversation is remembered |
+| Idle agents, with the limit set to 4 seconds | Stopped. Kept while a command it reported was still running |
+| Trust | `~/.codex/config.toml` did not change |
+
+Stand-in agents cover the rest in `crates/daemon/tests/daemon.rs`, including joining in the middle of a reply, two answers to one approval, worktrees and file permissions. Twelve faults were added on purpose, one at a time, and a test noticed each one.
+
+**What we learned:**
+- A busy Claude does keep running after its daemon dies, and takes about 3 seconds to stop. Codex exits by itself.
+- The crates we use to launch agents look for them in the `PATH` of the daemon, not of the agent. The app would not have found them from Finder. Sente now looks them up itself.
+- Codex counts its requests from 0 again after every restart. An old window could have answered a new approval, so Sente makes the IDs unique.
+- Claude can start a turn by itself, for example when a background command ends.
+- The user's Claude settings allow `Bash`, `Edit` and `Write` without limits, so Manual mode asks about very little. The notice covers commands and file changes.
+- "Allow, and always allow" in Codex is permanent and applies to every project. The label says so.
+
+**Not tested with real agents:** the full 15 minutes, a Claude approval shown in two terminals (the user's settings allow almost everything, so a question was used), and a real usage limit.
+
+**Known limits:**
+- A command that detaches itself from the agent, such as `nohup ... &`, usually keeps running when the agent is stopped. Sente does not list it.
+- A reply that was still arriving when the daemon crashed is lost from Sente's history. After any other kind of stop, the part that arrived is kept.
+- One prompt at a time. A prompt sent during a turn is refused, not queued.
 
 ## Checks
 
