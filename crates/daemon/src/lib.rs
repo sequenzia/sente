@@ -2,6 +2,7 @@
 
 pub mod client;
 mod folders;
+mod herdr;
 mod hub;
 pub mod location;
 mod server;
@@ -13,6 +14,7 @@ mod storage;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub use herdr::probe as probe_terminals;
 pub use server::run;
 
 /// Windows apps already start with the user's own environment.

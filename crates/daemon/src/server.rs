@@ -1,5 +1,7 @@
 //! Accepts clients and passes their requests on.
 
+mod terminal;
+
 use std::fs::{File, TryLockError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,11 +12,12 @@ use sente_core::api::{
     ApiError, ClientMessage, DaemonMessage, ErrorCode, Hello, PROTOCOL_VERSION, Reply, Request,
     Sender, Welcome,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, WriteHalf};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, interval, sleep};
 
+use self::terminal::Attach;
 use crate::Settings;
 use crate::hub::Hub;
 use crate::location::Location;
@@ -42,7 +45,7 @@ pub async fn run(location: &Location, settings: Settings) -> Result<()> {
     let mut used_at = Instant::now();
     let signal = end_signal()?;
     tokio::pin!(signal);
-    loop {
+    let keep_terminals = loop {
         tokio::select! {
             stream = listener.accept() => {
                 hub.client_connected();
@@ -53,17 +56,18 @@ pub async fn run(location: &Location, settings: Settings) -> Result<()> {
                 if !hub.is_unused() {
                     used_at = Instant::now();
                 } else if used_at.elapsed() >= settings.linger {
-                    break;
+                    break false;
                 }
             }
-            () = hub.end.notified() => break,
-            () = &mut signal => break,
+            keep_terminals = hub.end.notified() => break keep_terminals,
+            // Nobody has asked for the agents to end.
+            () = &mut signal => break true,
         }
-    }
+    };
     // New clients must not find a daemon that is ending.
     std::fs::remove_file(location.socket()).ok();
     drop(listener);
-    hub.end_sessions().await;
+    hub.end_sessions(keep_terminals).await;
     Ok(())
 }
 
@@ -151,20 +155,34 @@ impl Answer {
 }
 
 async fn serve(stream: Stream, hub: Arc<Hub>) {
-    let (read, write) = tokio::io::split(stream);
+    let (read, mut write) = tokio::io::split(stream);
+    let mut read = BufReader::new(read);
     let (client, unread) = Client::new();
     let id = client.id();
     let too_slow = Arc::clone(&client.too_slow);
-    tokio::select! {
-        () = write_messages(write, unread) => {}
-        () = read_requests(read, client, &hub) => {}
-        () = too_slow.notified() => {}
+    let attach = {
+        let writing = write_messages(&mut write, unread);
+        tokio::pin!(writing);
+        let attach = tokio::select! {
+            () = &mut writing => None,
+            attach = read_requests(&mut read, client, &hub) => attach,
+            () = too_slow.notified() => None,
+        };
+        // Nobody can send this client messages any more, so this ends after the last one.
+        if attach.is_some() {
+            writing.await;
+        }
+        attach
+    };
+    if let Some(attach) = attach {
+        // An error means that the client is gone, which is how most of these connections end.
+        terminal::serve(read, write, attach, id, &hub).await.ok();
     }
     hub.client_gone(id);
 }
 
 async fn write_messages(
-    mut stream: WriteHalf<Stream>,
+    stream: &mut WriteHalf<Stream>,
     mut messages: mpsc::Receiver<DaemonMessage>,
 ) {
     while let Some(message) = messages.recv().await {
@@ -178,20 +196,42 @@ async fn write_messages(
     }
 }
 
-async fn read_requests(stream: ReadHalf<Stream>, client: Client, hub: &Arc<Hub>) {
-    let mut lines = BufReader::new(stream).lines();
+/// Ends with the client, or with a request to turn the connection into a terminal.
+async fn read_requests(
+    stream: &mut BufReader<impl AsyncRead + Unpin>,
+    client: Client,
+    hub: &Arc<Hub>,
+) -> Option<Attach> {
     let mut sender = None;
-    while let Ok(Some(line)) = lines.next_line().await {
+    for count in 0.. {
+        let mut line = String::new();
+        if stream.read_line(&mut line).await.ok()? == 0 {
+            return None;
+        }
         // Without a valid message there is no ID to answer.
-        let Ok(message) = serde_json::from_str::<ClientMessage>(&line) else {
-            return;
-        };
+        let message: ClientMessage = serde_json::from_str(&line).ok()?;
+        if let Request::AttachTerminal {
+            session,
+            screen,
+            history,
+        } = &message.request
+            && count == 1
+            && sender.is_some()
+        {
+            return Some(Attach {
+                id: message.id,
+                session: session.clone(),
+                screen: screen.clone(),
+                history: *history,
+            });
+        }
         let answer = Answer {
             client: client.clone(),
             id: message.id,
         };
         handle(message.request, &mut sender, &client, answer, hub);
     }
+    None
 }
 
 /// Handles one request. Slow ones run in their own task, so that they never hold up the next.
@@ -209,16 +249,22 @@ fn handle(
             return answer.send(Ok(Reply::Welcome(Welcome {
                 protocol: PROTOCOL_VERSION,
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                turn_running: hub.is_turn_running(),
+                turn_running: hub.is_turn_running(true),
             })));
         }
-        (Request::Shutdown { force }, _) => {
-            if !force && hub.is_turn_running() {
+        (
+            Request::Shutdown {
+                force,
+                keep_terminals,
+            },
+            _,
+        ) => {
+            if !force && hub.is_turn_running(*keep_terminals) {
                 let message = "An agent is still working.";
                 return answer.send(Err(ApiError::new(ErrorCode::TurnRunning, message)));
             }
             answer.send(Ok(Reply::Done));
-            return hub.end.notify_one();
+            return hub.end.notify(*keep_terminals);
         }
         (_, Some(sender)) => sender.clone(),
         (_, None) => {
@@ -248,8 +294,12 @@ fn handle(
             return;
         }
         Request::StartSession(new) => {
-            tokio::spawn(async move { answer.send(hub.start_session(new).await) });
+            tokio::spawn(async move { answer.send(hub.start_session(new, from).await) });
             return;
+        }
+        Request::AttachTerminal { .. } => {
+            let message = "A terminal needs a connection of its own.";
+            return answer.send(Err(ApiError::new(ErrorCode::Failed, message)));
         }
         Request::OpenSession { session, after } => (session, Action::Open { after }),
         Request::CloseSession { session } => (session, Action::Close),
@@ -270,6 +320,12 @@ fn handle(
             session,
             discard_changes,
         } => (session, Action::RemoveWorktree { discard_changes }),
+        Request::MoveToTerminal {
+            session,
+            screen,
+            stop_work,
+        } => (session, Action::MoveToTerminal { screen, stop_work }),
+        Request::StartTerminal { session, screen } => (session, Action::StartTerminal { screen }),
     };
     hub.ask(&session, action, from, client.clone(), answer);
 }

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phases 0 and 1 are done:** a daemon that owns the sessions, a command-line client, and the Mac app with the overview, the chat, new sessions, and closing and quitting. **Phase 2 (terminals) is in progress.**
+**Phases 0 and 1 are done:** a daemon that owns the sessions, a command-line client, and the Mac app with the overview, the chat, new sessions, and closing and quitting. **Phase 2 (terminals) is in progress:** the daemon and the command line can do them, the app cannot yet.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan and its results.
@@ -24,8 +24,9 @@ cargo check --target x86_64-pc-windows-msvc     # Windows portability; there is 
 
 cargo run -- probe claude                       # nine checks against the real agent; also: probe codex
 cargo run -- probe codex --only 3,4 --record <folder>
-cargo run -- chat claude --mode ask             # start a session through the daemon
-cargo run -- ls                                 # also: open <id>, stop <id>, remove-worktree <id>
+cargo run -- probe terminals                    # eight checks against the installed herdr-core, without turns
+cargo run -- chat claude --mode ask             # start a session through the daemon. In a terminal: --terminal
+cargo run -- ls                                 # also: open <id>, move <id>, stop <id>, remove-worktree <id>
 cargo run -- daemon stop                        # do this after changing the daemon, or the old one keeps running
 ```
 
@@ -39,9 +40,9 @@ pnpm test                                       # also: pnpm check (Biome), pnpm
 cargo clippy -p sente-app                       # also: cargo test -p sente-app. The other cargo commands leave the app out
 ```
 
-`probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent.
+`probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent. After changing `herdr.rs`, or after `hc update`, run `probe terminals`.
 
-Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents.
+Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents or the real `hc`. `test-helper/core.rs` stands in for herdr-core.
 
 `cargo test` also writes `app/src/daemon/api.ts` from the Rust types in `crates/core/src/api.rs`. Commit both together. Don't run `pnpm tsc` at the same time, because the file is incomplete for a moment.
 
@@ -61,6 +62,8 @@ Daemon (Rust): owns agent processes, sessions, numbered event log, files, Git
 Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app/src` is the UI and `app/src-tauri` the window around it, which passes messages between the UI and the daemon and has the Mac menu.
 
 In the daemon, one task per session (`session.rs`) owns the agent, its open approvals and the clients that show it, so requests never race. `hub.rs` holds what sessions share.
+
+`herdr.rs` is the only module that knows herdr-core. It keeps one stream of its own per terminal, which types and sets the size, and every window only watches. `session/terminal.rs` is the part of the session task for terminals. After `attach_terminal`, a client's connection carries the frames in `crates/core/src/frames.rs` instead of JSON lines.
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 

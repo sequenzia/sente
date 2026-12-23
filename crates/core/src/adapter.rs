@@ -49,6 +49,8 @@ pub struct StartOptions {
     pub effort: Option<String>,
     /// The agent's own ID of a session to continue.
     pub resume: Option<String>,
+    /// The agent's own terminal continues this session, so it has to find these settings there.
+    pub for_terminal: bool,
     /// Added to the end of the launch command.
     pub extra_args: Vec<String>,
 }
@@ -84,6 +86,9 @@ impl Step {
 pub trait Adapter: Send {
     /// The command that launches `program`, without changes to the environment.
     fn command(&self, program: &Path) -> Result<Command>;
+
+    /// The arguments that open this session in the agent's own terminal.
+    fn terminal_args(&self) -> Vec<String>;
 
     /// Messages to send as soon as the agent has started.
     fn open(&mut self) -> Step;

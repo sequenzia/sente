@@ -55,6 +55,9 @@ pub struct Record {
     pub root: PathBuf,
     /// The agent's own ID of the conversation, once there is something to resume.
     pub native_id: Option<String>,
+    /// The ID that the agent's terminal was started with. There may be nothing to resume yet.
+    #[serde(default)]
+    pub planned_id: Option<String>,
     pub agent_version: Option<String>,
     /// The last notice shown to the user.
     pub notice: Option<String>,
@@ -251,7 +254,7 @@ fn create_private(path: &Path) -> Result<()> {
 #[cfg(test)]
 pub mod tests {
     use sente_core::adapter::{Agent, Mode};
-    use sente_core::api::{Sender, SessionState};
+    use sente_core::api::{Interface, Sender, SessionState};
     use sente_core::event::{Capabilities, EventKind};
 
     use super::*;
@@ -268,6 +271,7 @@ pub mod tests {
                 capabilities: Capabilities {
                     streams_tool_output: true,
                 },
+                interface: Interface::Chat,
                 mode: Mode::Ask,
                 model: None,
                 effort: None,
@@ -286,6 +290,7 @@ pub mod tests {
             },
             root: "/repo".into(),
             native_id: None,
+            planned_id: None,
             agent_version: None,
             notice: None,
             processes: Vec::new(),

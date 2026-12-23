@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use sente_core::api::{
-    AgentModels, AgentUsage, ApiError, DaemonMessage, ErrorCode, FolderInfo, FolderList,
+    AgentModels, AgentUsage, ApiError, DaemonMessage, ErrorCode, FolderInfo, FolderList, Interface,
     LOCAL_HOST, NewSession, Overview, Place, Reply, Sender, SessionInfo, SessionState, Workspace,
 };
 use sente_core::environment::Environment;
@@ -16,6 +16,7 @@ use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::folders::{self, Folder, Git};
+use crate::herdr::{Terminals, Update};
 use crate::location::Location;
 use crate::server::{Answer, Client};
 use crate::session::{Action, Message, Origin, SessionTask};
@@ -25,14 +26,34 @@ use crate::{Settings, now, shell};
 pub struct Hub {
     pub storage: Storage,
     pub settings: Settings,
+    pub terminals: Arc<Terminals>,
     worktrees: PathBuf,
     environment: OnceCell<Environment>,
     state: Mutex<State>,
     /// Held while a session is created, so that two of them cannot pick the same folder or name.
     creating: tokio::sync::Mutex<()>,
     connected: AtomicUsize,
-    /// Tells the daemon to end.
-    pub end: Notify,
+    pub end: End,
+}
+
+/// Tells the daemon to end.
+#[derive(Default)]
+pub struct End {
+    asked: Notify,
+    keep_terminals: AtomicBool,
+}
+
+impl End {
+    pub fn notify(&self, keep_terminals: bool) {
+        self.keep_terminals.store(keep_terminals, Ordering::Relaxed);
+        self.asked.notify_one();
+    }
+
+    /// Returns whether to leave the terminals running.
+    pub async fn notified(&self) -> bool {
+        self.asked.notified().await;
+        self.keep_terminals.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Default)]
@@ -56,9 +77,11 @@ impl Hub {
         let records = storage.records()?;
         let usage = storage.usage()?;
         let models = storage.models()?;
+        let (updates, received) = mpsc::unbounded_channel();
         let hub = Arc::new(Self {
             storage,
             settings,
+            terminals: Terminals::new(location.terminals.clone(), updates),
             worktrees: location.worktrees.clone(),
             environment: OnceCell::new(),
             state: Mutex::new(State {
@@ -68,10 +91,17 @@ impl Hub {
             }),
             creating: tokio::sync::Mutex::new(()),
             connected: AtomicUsize::new(0),
-            end: Notify::new(),
+            end: End::default(),
         });
+        tokio::spawn(Arc::clone(&hub).pass_on(received));
+        let mut in_terminals = Vec::new();
         for mut record in records {
             let info = &mut record.info;
+            if info.interface == Interface::Terminal && info.agent_running {
+                in_terminals.push(info.id.clone());
+                hub.add_session(record, Origin::InTerminal);
+                continue;
+            }
             let was_busy = is_busy(info);
             let crashed = was_busy || info.agent_running || !record.processes.is_empty();
             info.agent_running = false;
@@ -87,7 +117,40 @@ impl Hub {
             };
             hub.add_session(record, origin);
         }
+        tokio::spawn(Arc::clone(&hub).find_terminals(in_terminals));
         Ok(hub)
+    }
+
+    /// Finds what the previous daemon left running.
+    async fn find_terminals(self: Arc<Self>, sessions: Vec<String>) {
+        let is_available = self.terminals.is_available().await;
+        if sessions.is_empty() && !is_available {
+            return;
+        }
+        // Reading the environment can take a while, and is only needed to start herdr-core.
+        if !is_available {
+            self.prepare_terminals().await;
+        }
+        self.terminals.find_again(sessions).await;
+        if is_available {
+            self.prepare_terminals().await;
+        }
+    }
+
+    async fn prepare_terminals(&self) {
+        match self.environment().await {
+            Ok(environment) => self.terminals.set_environment(environment).await,
+            Err(error) => eprintln!("could not read the environment: {error:#}"),
+        }
+    }
+
+    async fn pass_on(self: Arc<Self>, mut updates: mpsc::UnboundedReceiver<Update>) {
+        while let Some(update) = updates.recv().await {
+            let state = self.state.lock().unwrap();
+            if let Some(session) = state.sessions.get(&update.session) {
+                session.messages.send(Message::Terminal(update)).ok();
+            }
+        }
     }
 
     /// The user's own environment. Reading it can take a second, so it is read once, when needed.
@@ -130,8 +193,21 @@ impl Hub {
             && !self.any_session(|info| info.agent_running || is_busy(info))
     }
 
-    pub fn is_turn_running(&self) -> bool {
-        self.any_session(is_busy)
+    /// Whether ending the daemon would cut off a turn.
+    pub fn is_turn_running(&self, keep_terminals: bool) -> bool {
+        self.any_session(|info| {
+            is_busy(info) && !(keep_terminals && info.interface == Interface::Terminal)
+        })
+    }
+
+    /// Whether the session has a terminal, or will have one in a moment.
+    pub fn is_in_terminal(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.sessions.get(id).is_some_and(|session| {
+            let info = &session.info;
+            info.interface == Interface::Terminal
+                && (info.agent_running || info.state == SessionState::Starting)
+        })
     }
 
     fn any_session(&self, matches: impl Fn(&SessionInfo) -> bool) -> bool {
@@ -247,7 +323,11 @@ impl Hub {
         })
     }
 
-    pub async fn start_session(self: &Arc<Self>, new: NewSession) -> Result<Reply, ApiError> {
+    pub async fn start_session(
+        self: &Arc<Self>,
+        new: NewSession,
+        from: Sender,
+    ) -> Result<Reply, ApiError> {
         let folder = self.folder(&new.folder).await?;
         let project = Place::local(&folder.project);
         if !self.storage.is_trusted(&project)? {
@@ -282,6 +362,10 @@ impl Hub {
             id: Uuid::new_v4().to_string(),
             agent: new.agent,
             capabilities: capabilities(new.agent),
+            interface: match new.terminal {
+                Some(_) => Interface::Terminal,
+                None => Interface::Chat,
+            },
             mode: new.mode,
             model: new.model,
             effort: new.effort,
@@ -302,6 +386,7 @@ impl Hub {
             info: info.clone(),
             root: folder.root,
             native_id: None,
+            planned_id: None,
             agent_version: None,
             notice: None,
             processes: Vec::new(),
@@ -309,13 +394,14 @@ impl Hub {
         self.storage
             .save(&record)
             .context("could not store the session")?;
-        self.add_session(record, Origin::New);
+        let terminal = new.terminal.map(|screen| (screen, from));
+        self.add_session(record, Origin::New(terminal));
         self.session_changed(info.clone());
         Ok(Reply::Session(Box::new(info)))
     }
 
-    /// Stops every agent.
-    pub async fn end_sessions(&self) {
+    /// Stops every agent, or only the ones in chats.
+    pub async fn end_sessions(&self, keep_terminals: bool) {
         let ended: Vec<_> = self
             .state
             .lock()
@@ -324,12 +410,19 @@ impl Hub {
             .values()
             .map(|session| {
                 let (done, ended) = oneshot::channel();
-                session.messages.send(Message::End(done)).ok();
+                let end = Message::End {
+                    keep_terminal: keep_terminals,
+                    done,
+                };
+                session.messages.send(end).ok();
                 ended
             })
             .collect();
         for ended in ended {
             ended.await.ok();
+        }
+        if !keep_terminals {
+            self.terminals.close().await;
         }
     }
 }

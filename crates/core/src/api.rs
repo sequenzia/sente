@@ -2,6 +2,9 @@
 //!
 //! Each side sends one JSON message per line. A client sends [`ClientMessage`]s, starting with
 //! [`Request::Hello`]. The daemon answers each one and also sends updates that nobody asked for.
+//!
+//! A terminal needs a connection of its own, because it carries bytes instead of messages. See
+//! [`Request::AttachTerminal`].
 
 use std::path::PathBuf;
 
@@ -12,7 +15,7 @@ use crate::adapter::{Agent, Mode};
 use crate::event::{Approval, Capabilities, EventKind, Model, PlanUsage, Question, QuestionAnswer};
 
 /// Raised when an older client or daemon could misunderstand a message.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The only host until agents can run on other machines.
 pub const LOCAL_HOST: &str = "local";
@@ -79,10 +82,34 @@ pub enum Request {
         session: String,
         discard_changes: bool,
     },
-    /// Stops every agent and the daemon. Without `force`, this is refused while a turn is running.
-    /// Accepted from any protocol version, so that a new client can replace an old daemon.
+    /// Continues a chat in the agent's own terminal, which cannot be undone. Without `stop_work`,
+    /// this is refused while a turn or a command is running, because both would end.
+    MoveToTerminal {
+        session: String,
+        screen: Screen,
+        stop_work: bool,
+    },
+    /// Starts the program of a terminal session again after it has ended.
+    StartTerminal {
+        session: String,
+        screen: Screen,
+    },
+    /// Must directly follow [`Request::Hello`] on a connection of its own. Once this is accepted,
+    /// the connection carries only [`frames`](crate::frames).
+    AttachTerminal {
+        session: String,
+        screen: Screen,
+        /// How many lines to send from above the picture.
+        history: u32,
+    },
+    /// Stops every agent and the daemon. Without `force`, this is refused while a turn is running
+    /// that would end. Accepted from any protocol version, so that a new client can replace an old
+    /// daemon.
     Shutdown {
         force: bool,
+        /// Terminals run on without the daemon, and the next one finds them again.
+        #[serde(default)]
+        keep_terminals: bool,
     },
 }
 
@@ -137,6 +164,40 @@ pub struct NewSession {
     pub effort: Option<String>,
     pub folder: Place,
     pub workspace: Workspace,
+    /// Starts the agent in its own terminal, with this screen, instead of in a chat.
+    #[serde(default)]
+    pub terminal: Option<Screen>,
+}
+
+/// What a terminal's program has to know about the window that shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Screen {
+    pub size: TerminalSize,
+    pub colors: Option<Colors>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct TerminalSize {
+    pub columns: u16,
+    pub rows: u16,
+}
+
+impl TerminalSize {
+    /// A window that is just opening can have no size yet, and a huge one would only cost memory.
+    pub fn is_usable(self) -> bool {
+        let usable = 1..=1000;
+        usable.contains(&self.columns) && usable.contains(&self.rows)
+    }
+}
+
+/// Colors as `#rrggbb`. Agents choose a light or dark design by them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Colors {
+    pub foreground: String,
+    pub background: String,
 }
 
 /// Where a new session works.
@@ -196,6 +257,7 @@ pub struct Welcome {
     pub protocol: u32,
     /// The version of the daemon program. A newer client may want to replace it.
     pub version: String,
+    /// Replacing the daemon would cut off a turn. Terminals do not count, because they run on.
     pub turn_running: bool,
 }
 
@@ -256,6 +318,8 @@ pub enum ErrorCode {
     AlreadyResolved,
     TurnRunning,
     UncommittedChanges,
+    /// The program of this terminal has ended.
+    TerminalEnded,
     WrongVersion,
     Failed,
 }
@@ -297,21 +361,26 @@ pub struct SessionInfo {
     pub id: String,
     pub agent: Agent,
     pub capabilities: Capabilities,
+    #[serde(default)]
+    pub interface: Interface,
     pub mode: Mode,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub project: Place,
     pub folder: Place,
     pub worktree: Option<Worktree>,
-    /// The start of the first prompt.
+    /// The start of the first prompt, or what the agent calls its terminal.
     pub title: Option<String>,
     pub state: SessionState,
-    /// One line: the last thing the agent started in this turn, or why the turn was cut off.
+    /// One line: the last thing the agent started in this turn, why it needs the user, or why the
+    /// turn was cut off.
     pub detail: Option<String>,
-    /// What the agent needs an answer to, oldest first.
+    /// What the agent needs an answer to, oldest first. Always empty for a terminal, where the user
+    /// answers the agent directly.
     #[serde(default)]
     pub waiting: Vec<OpenRequest>,
-    /// False if the agent's process was stopped. The next prompt starts it again.
+    /// False if the agent's process has ended. The next prompt starts it again, or
+    /// [`Request::StartTerminal`] in a terminal.
     pub agent_running: bool,
     /// Commands still running after the turn that started them.
     pub background: Vec<String>,
@@ -319,6 +388,16 @@ pub struct SessionInfo {
     /// Unix time in milliseconds.
     pub created_at: i64,
     pub changed_at: i64,
+}
+
+/// How the user works with an agent. A chat can become a terminal, but not the other way around.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum Interface {
+    #[default]
+    Chat,
+    Terminal,
 }
 
 /// An approval or question that nobody has answered yet.
@@ -407,6 +486,10 @@ pub enum Entry {
     InterruptAsked {
         from: Sender,
     },
+    /// The agent runs in its own terminal from here on. What happens there is not in this log.
+    TerminalStarted {
+        from: Sender,
+    },
     /// The agent's process has ended. Nothing it had started or asked is open any more.
     AgentStopped(StopReason),
 }
@@ -418,8 +501,12 @@ pub enum StopReason {
     /// It had nothing to do for a while.
     Idle,
     Asked,
+    /// To continue in a terminal. If that cannot be started, the session stays a chat.
+    Moved,
     /// The daemon ended without stopping it first.
     DaemonLost,
+    /// What ran the terminal has ended, for example because the computer was restarted.
+    TerminalLost,
     /// It ended by itself.
     Exited {
         message: String,

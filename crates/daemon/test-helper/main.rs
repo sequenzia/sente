@@ -1,5 +1,8 @@
-//! Two programs for the daemon's tests. Called `claude` or `codex`, it stands in for that agent and
-//! plays a recorded session. Otherwise, it is the daemon with short waiting times.
+//! Programs for the daemon's tests. Called `claude`, `codex` or `hc`, it stands in for that one.
+//! Otherwise, it is the daemon with short waiting times.
+
+#[cfg(unix)]
+mod core;
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -14,7 +17,10 @@ fn main() -> Result<()> {
     let program = std::env::args_os().next().context("no program name")?;
     let name = Path::new(&program).file_name().context("no program name")?;
     match name.to_str() {
+        Some("claude" | "codex") if is_in_terminal() => run_in_terminal(),
         Some(agent @ ("claude" | "codex")) => play(agent),
+        #[cfg(unix)]
+        Some("hc") => core::run(),
         _ => run_daemon(),
     }
 }
@@ -35,6 +41,43 @@ fn run_daemon() -> Result<()> {
     tokio::runtime::Runtime::new()?.block_on(sente_daemon::run(&Location::of_user()?, settings))
 }
 
+fn is_in_terminal() -> bool {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let is_chat = args
+        .iter()
+        .any(|arg| arg == "app-server" || arg == "stream-json");
+    !is_chat
+}
+
+/// Stands in for an agent in its own terminal. It does what the user types: `status` and `title`
+/// report something, and `exit` ends it. It repeats everything else. With `fails` in `.stand-in`,
+/// it ends at once.
+fn run_in_terminal() -> Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    append(".launches", &args)?;
+    let names: Vec<_> = std::env::vars().map(|(name, _)| name).collect();
+    append(".variables", &names.join(" "))?;
+    let script = std::fs::read_to_string(".stand-in").unwrap_or_default();
+    let mut output = std::io::stdout();
+    if script.lines().any(|line| line == "fails") {
+        write!(output, "Loading\r\nThis model does not exist.\r\n")?;
+        std::process::exit(1);
+    }
+    write!(output, "ready\r\n")?;
+    output.flush()?;
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        match line.trim().split_once(' ') {
+            Some(("status", fields)) => write!(output, "\x1b]7501;{fields}\x1b\\")?,
+            Some(("title", title)) => write!(output, "\x1b]2;{title}\x1b\\")?,
+            Some(("exit", code)) => std::process::exit(code.parse()?),
+            _ => write!(output, "got <{}>\r\n", line.trim())?,
+        }
+        output.flush()?;
+    }
+    Ok(())
+}
+
 /// Plays the recording named in `.stand-in`. It sends each message only after it has received
 /// everything that the real agent had received by then. Other lines in `.stand-in` change that:
 ///
@@ -43,6 +86,7 @@ fn run_daemon() -> Result<()> {
 /// - `hold N`: stops before text part N until the file `.release` exists.
 /// - `crash N`: exits before text part N.
 /// - `then <message>`: sends this message at the end.
+/// - `without <method>`: does not wait for this request.
 fn play(agent: &str) -> Result<()> {
     let script = std::fs::read_to_string(".stand-in").unwrap_or_default();
     let option = |name: &str| {
@@ -85,6 +129,9 @@ fn play(agent: &str) -> Result<()> {
     for line in recording.lines() {
         let entry: Entry = serde_json::from_str(line)?;
         if entry.direction == Direction::ToAgent {
+            if option("without").is_some_and(|method| entry.message["method"] == method) {
+                continue;
+            }
             if !receive()? {
                 return Ok(());
             }

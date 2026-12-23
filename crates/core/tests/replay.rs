@@ -46,6 +46,7 @@ impl Replay {
                     model: (agent == Agent::Codex).then(|| "gpt-6-luna".to_owned()),
                     effort: Some("low".to_owned()),
                     resume: None,
+                    for_terminal: false,
                     extra_args: Vec::new(),
                 },
             ),

@@ -167,7 +167,8 @@ export class Daemon {
   async end(): Promise<void> {
     this.#isEnding = true;
     // The daemon can be gone before its answer arrives, which means the same.
-    await this.request({ type: "shutdown", data: { force: true } }).catch(() => {});
+    const data = { force: true, keep_terminals: false };
+    await this.request({ type: "shutdown", data }).catch(() => {});
   }
 
   #receive(message: DaemonMessage): void {

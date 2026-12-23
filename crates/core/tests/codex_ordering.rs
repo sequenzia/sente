@@ -23,6 +23,7 @@ impl Codex {
                 model: None,
                 effort: None,
                 resume: None,
+                for_terminal: false,
                 extra_args: Vec::new(),
             },
         ))

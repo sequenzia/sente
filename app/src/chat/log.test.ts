@@ -159,6 +159,19 @@ test("when the agent stops, nothing is left running or open", () => {
   expect(lines(idle)).toEqual(["Done."]);
 });
 
+test("a chat that moved to a terminal says so once, and nothing about later starts", () => {
+  const start: Entry = { type: "terminal_started", data: { from: APP } };
+  const log = from(
+    reply("a", "Done."),
+    { type: "agent_stopped", data: { type: "moved" } },
+    start,
+    { type: "agent_stopped", data: { type: "terminal_lost" } },
+    start,
+    { type: "agent_stopped", data: { type: "exited", data: { message: "bye" } } },
+  );
+  expect(lines(log)).toEqual(["Done.", "The agent runs in its own terminal from here on."]);
+});
+
 test("a question can stay open after its turn has ended", () => {
   const log = from(
     agent({ type: "turn_started" }),

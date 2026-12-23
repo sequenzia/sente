@@ -1,5 +1,6 @@
 //! Where the daemon keeps its files.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -12,6 +13,35 @@ pub struct Location {
     data: PathBuf,
     /// Has no spaces in its path, because some build tools cannot handle them.
     pub worktrees: PathBuf,
+    pub(crate) terminals: TerminalPlace,
+}
+
+/// Where Sente's own session of herdr-core lives, apart from the one the user may have.
+#[derive(Debug, Clone)]
+pub(crate) struct TerminalPlace {
+    /// Short, because the path of a socket can only have 103 bytes on a Mac.
+    folder: PathBuf,
+    /// herdr-core also keeps its files in `folder`, and not where the user's are.
+    pub contained: bool,
+}
+
+impl TerminalPlace {
+    pub fn socket(&self) -> PathBuf {
+        self.folder.join("hc.sock")
+    }
+
+    /// Tells herdr-core which session to use.
+    pub fn variables(&self) -> Vec<(&'static str, OsString)> {
+        let mut variables = vec![
+            ("HC_SESSION", "sente".into()),
+            ("HC_SOCKET", self.socket().into()),
+        ];
+        if self.contained {
+            variables.push(("XDG_STATE_HOME", self.folder.clone().into()));
+            variables.push(("XDG_CONFIG_HOME", self.folder.clone().into()));
+        }
+        variables
+    }
 }
 
 impl Location {
@@ -31,6 +61,10 @@ impl Location {
         Ok(Self {
             data,
             worktrees: home.join(".sente/worktrees"),
+            terminals: TerminalPlace {
+                folder: home.join(".sente/terminals"),
+                contained: false,
+            },
         })
     }
 
@@ -38,18 +72,24 @@ impl Location {
         Self {
             data: folder.to_owned(),
             worktrees: folder.join("worktrees"),
+            terminals: TerminalPlace {
+                folder: folder.to_owned(),
+                contained: true,
+            },
         }
     }
 
-    /// Creates the data folder, readable only by the user.
+    /// Creates the folders for data and sockets, readable only by the user.
     pub fn create(&self) -> Result<()> {
-        std::fs::create_dir_all(&self.data)
-            .with_context(|| format!("could not create {}", self.data.display()))?;
-        #[cfg(unix)]
-        {
-            use std::fs::Permissions;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.data, Permissions::from_mode(0o700))?;
+        for folder in [&self.data, &self.terminals.folder] {
+            std::fs::create_dir_all(folder)
+                .with_context(|| format!("could not create {}", folder.display()))?;
+            #[cfg(unix)]
+            {
+                use std::fs::Permissions;
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+            }
         }
         Ok(())
     }

@@ -13,6 +13,7 @@ use sente_core::event::{
 };
 use sente_core::recording::Recorder;
 use sente_core::session::Session;
+use sente_daemon::probe_terminals;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -79,9 +80,22 @@ pub async fn run(
     };
 
     results.sort_by_key(|(number, _)| *number);
+    Ok(print(&CHECKS, results))
+}
+
+/// Checks the installed herdr-core.
+pub async fn terminals(only: &[usize]) -> Result<ExitCode> {
+    let results = tokio::select! {
+        results = probe_terminals::run(only) => results?,
+        _ = tokio::signal::ctrl_c() => bail!("cancelled"),
+    };
+    Ok(print(&probe_terminals::CHECKS, results))
+}
+
+fn print(titles: &[&str], results: Vec<(usize, Result<String>)>) -> ExitCode {
     let mut failed = false;
     for (number, result) in results {
-        let title = CHECKS[number - 1];
+        let title = titles[number - 1];
         match result {
             Ok(notes) => println!("PASS {number}. {title}\n{}", indent(&notes)),
             Err(error) => {
@@ -90,7 +104,7 @@ pub async fn run(
             }
         }
     }
-    Ok(ExitCode::from(u8::from(failed)))
+    ExitCode::from(u8::from(failed))
 }
 
 impl Probe {
@@ -119,6 +133,7 @@ impl Probe {
             model: Some(self.model.clone()),
             effort: Some("low".to_owned()),
             resume: None,
+            for_terminal: false,
             extra_args: Vec::new(),
         }
     }

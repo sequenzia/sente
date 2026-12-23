@@ -48,11 +48,16 @@ export type ClientMessage = {
  */
 id: number, request: Request, };
 
+/**
+ * Colors as `#rrggbb`. Agents choose a light or dark design by them.
+ */
+export type Colors = { foreground: string, background: string, };
+
 export type DaemonMessage = { "type": "reply", "data": { id: number, reply: Reply, } } | { "type": "refused", "data": { id: number, error: ApiError, } } | { "type": "session", "data": SessionInfo } | { "type": "plan_usage", "data": AgentUsage } | { "type": "models", "data": AgentModels } | { "type": "events", "data": { session: string, events: Array<SessionEvent>, } };
 
-export type Entry = { "type": "agent", "data": EventKind } | { "type": "prompt", "data": { text: string, from: Sender, } } | { "type": "option_chosen", "data": { request: string, label: string, from: Sender, } } | { "type": "questions_answered", "data": { request: string, answers: Array<QuestionAnswer>, from: Sender, } } | { "type": "interrupt_asked", "data": { from: Sender, } } | { "type": "agent_stopped", "data": StopReason };
+export type Entry = { "type": "agent", "data": EventKind } | { "type": "prompt", "data": { text: string, from: Sender, } } | { "type": "option_chosen", "data": { request: string, label: string, from: Sender, } } | { "type": "questions_answered", "data": { request: string, answers: Array<QuestionAnswer>, from: Sender, } } | { "type": "interrupt_asked", "data": { from: Sender, } } | { "type": "terminal_started", "data": { from: Sender, } } | { "type": "agent_stopped", "data": StopReason };
 
-export type ErrorCode = "not_trusted" | "already_resolved" | "turn_running" | "uncommitted_changes" | "wrong_version" | "failed";
+export type ErrorCode = "not_trusted" | "already_resolved" | "turn_running" | "uncommitted_changes" | "terminal_ended" | "wrong_version" | "failed";
 
 export type EventKind = { "type": "ready", "data": Ready } | { "type": "login", "data": LoginKind } | { "type": "turn_started" } | { "type": "turn_ended", "data": TurnOutcome } | { "type": "text_delta", "data": { item: string, text: string, } } | { "type": "text", "data": { item: string, text: string, } } | { "type": "tool_started", "data": { id: string, 
 /**
@@ -93,6 +98,11 @@ subfolders: Array<Subfolder>, };
 
 export type Hello = { protocol: number, sender: Sender, };
 
+/**
+ * How the user works with an agent. A chat can become a terminal, but not the other way around.
+ */
+export type Interface = "chat" | "terminal";
+
 export type LoginKind = "subscription" | "api_key" | "unknown";
 
 /**
@@ -106,7 +116,11 @@ export type Model = {
  */
 id: string, name: string, description: string, };
 
-export type NewSession = { agent: Agent, mode: Mode, model: string | null, effort: string | null, folder: Place, workspace: Workspace, };
+export type NewSession = { agent: Agent, mode: Mode, model: string | null, effort: string | null, folder: Place, workspace: Workspace, 
+/**
+ * Starts the agent in its own terminal, with this screen, instead of in a chat.
+ */
+terminal: Screen | null, };
 
 /**
  * An approval or question that nobody has answered yet.
@@ -164,7 +178,20 @@ available_models: Array<Model>, };
 
 export type Reply = { "type": "done" } | { "type": "welcome", "data": Welcome } | { "type": "overview", "data": Overview } | { "type": "folders", "data": FolderList } | { "type": "folder", "data": FolderInfo } | { "type": "session", "data": SessionInfo };
 
-export type Request = { "type": "hello", "data": Hello } | { "type": "watch_sessions" } | { "type": "open_session", "data": { session: string, after: number, } } | { "type": "close_session", "data": { session: string, } } | { "type": "list_folders", "data": Place } | { "type": "inspect_folder", "data": Place } | { "type": "trust_folder", "data": Place } | { "type": "start_session", "data": NewSession } | { "type": "prompt", "data": { session: string, text: string, } } | { "type": "interrupt", "data": { session: string, } } | { "type": "choose_option", "data": { session: string, request: string, option: number, } } | { "type": "answer_questions", "data": { session: string, request: string, answers: Array<QuestionAnswer>, } } | { "type": "stop_agent", "data": { session: string, } } | { "type": "remove_worktree", "data": { session: string, discard_changes: boolean, } } | { "type": "shutdown", "data": { force: boolean, } };
+export type Request = { "type": "hello", "data": Hello } | { "type": "watch_sessions" } | { "type": "open_session", "data": { session: string, after: number, } } | { "type": "close_session", "data": { session: string, } } | { "type": "list_folders", "data": Place } | { "type": "inspect_folder", "data": Place } | { "type": "trust_folder", "data": Place } | { "type": "start_session", "data": NewSession } | { "type": "prompt", "data": { session: string, text: string, } } | { "type": "interrupt", "data": { session: string, } } | { "type": "choose_option", "data": { session: string, request: string, option: number, } } | { "type": "answer_questions", "data": { session: string, request: string, answers: Array<QuestionAnswer>, } } | { "type": "stop_agent", "data": { session: string, } } | { "type": "remove_worktree", "data": { session: string, discard_changes: boolean, } } | { "type": "move_to_terminal", "data": { session: string, screen: Screen, stop_work: boolean, } } | { "type": "start_terminal", "data": { session: string, screen: Screen, } } | { "type": "attach_terminal", "data": { session: string, screen: Screen, 
+/**
+ * How many lines to send from above the picture.
+ */
+history: number, } } | { "type": "shutdown", "data": { force: boolean, 
+/**
+ * Terminals run on without the daemon, and the next one finds them again.
+ */
+keep_terminals: boolean, } };
+
+/**
+ * What a terminal's program has to know about the window that shows it.
+ */
+export type Screen = { size: TerminalSize, colors: Colors | null, };
 
 /**
  * Who sent a prompt or an answer.
@@ -186,21 +213,24 @@ number: number | null,
  */
 at: number, entry: Entry, };
 
-export type SessionInfo = { id: string, agent: Agent, capabilities: Capabilities, mode: Mode, model: string | null, effort: string | null, project: Place, folder: Place, worktree: Worktree | null, 
+export type SessionInfo = { id: string, agent: Agent, capabilities: Capabilities, interface: Interface, mode: Mode, model: string | null, effort: string | null, project: Place, folder: Place, worktree: Worktree | null, 
 /**
- * The start of the first prompt.
+ * The start of the first prompt, or what the agent calls its terminal.
  */
 title: string | null, state: SessionState, 
 /**
- * One line: the last thing the agent started in this turn, or why the turn was cut off.
+ * One line: the last thing the agent started in this turn, why it needs the user, or why the
+ * turn was cut off.
  */
 detail: string | null, 
 /**
- * What the agent needs an answer to, oldest first.
+ * What the agent needs an answer to, oldest first. Always empty for a terminal, where the user
+ * answers the agent directly.
  */
 waiting: Array<OpenRequest>, 
 /**
- * False if the agent's process was stopped. The next prompt starts it again.
+ * False if the agent's process has ended. The next prompt starts it again, or
+ * [`Request::StartTerminal`] in a terminal.
  */
 agent_running: boolean, 
 /**
@@ -218,13 +248,15 @@ export type SessionState = { "type": "starting" } | { "type": "working" } | { "t
  */
 resets_at: number | null, } } | { "type": "interrupted" } | { "type": "failed", "data": { message: string, } };
 
-export type StopReason = { "type": "idle" } | { "type": "asked" } | { "type": "daemon_lost" } | { "type": "exited", "data": { message: string, } };
+export type StopReason = { "type": "idle" } | { "type": "asked" } | { "type": "moved" } | { "type": "daemon_lost" } | { "type": "terminal_lost" } | { "type": "exited", "data": { message: string, } };
 
 export type Subfolder = { name: string, folder: Place, 
 /**
  * False for a few folders in the user's home, which are not checked.
  */
 is_repository: boolean, };
+
+export type TerminalSize = { columns: number, rows: number, };
 
 export type ToolOutcome = "succeeded" | "failed" | "denied" | "interrupted";
 
@@ -244,7 +276,11 @@ export type Welcome = { protocol: number,
 /**
  * The version of the daemon program. A newer client may want to replace it.
  */
-version: string, turn_running: boolean, };
+version: string, 
+/**
+ * Replacing the daemon would cut off a turn. Terminals do not count, because they run on.
+ */
+turn_running: boolean, };
 
 /**
  * Where a new session works.

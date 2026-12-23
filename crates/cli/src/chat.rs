@@ -6,7 +6,7 @@ use std::io::Write;
 
 use anyhow::{Result, bail};
 use sente_core::api::{
-    DaemonMessage, Entry, NewSession, Reply, Request, SessionInfo, SessionState, StopReason,
+    DaemonMessage, Entry, NewSession, Place, Reply, Request, SessionInfo, SessionState, StopReason,
 };
 use sente_core::event::{Approval, EventKind, Question, QuestionAnswer, TurnOutcome};
 use sente_daemon::client::Client;
@@ -22,22 +22,8 @@ type Input = Lines<BufReader<Stdin>>;
 /// Starts a session and shows it. Asks first if the user has not trusted the project yet.
 pub async fn start(mut client: Client, new: NewSession) -> Result<()> {
     let mut input = BufReader::new(tokio::io::stdin()).lines();
-    let inspect = Request::InspectFolder(new.folder.clone());
-    let Reply::Folder(folder) = request(&mut client, inspect).await? else {
-        bail!("unexpected answer from the daemon");
-    };
-    if !folder.trusted {
-        println!(
-            "Agents can run code from {} without asking, such as its hooks and settings.",
-            folder.project.path.display()
-        );
-        show("Do you trust this project? [y/N] ");
-        let answer = input.next_line().await?.unwrap_or_default();
-        if !answer.trim().eq_ignore_ascii_case("y") {
-            println!("Nothing was started.");
-            return Ok(());
-        }
-        request(&mut client, Request::TrustFolder(folder.project)).await?;
+    if !is_trusted(&mut client, &new.folder, &mut input).await? {
+        return Ok(());
     }
     let Reply::Session(info) = request(&mut client, Request::StartSession(new)).await? else {
         bail!("unexpected answer from the daemon");
@@ -50,6 +36,29 @@ pub async fn start(mut client: Client, new: NewSession) -> Result<()> {
         );
     }
     open(client, *info, input).await
+}
+
+/// Asks the user if they have not trusted the project yet.
+pub async fn is_trusted(client: &mut Client, folder: &Place, input: &mut Input) -> Result<bool> {
+    let inspect = Request::InspectFolder(folder.clone());
+    let Reply::Folder(folder) = request(client, inspect).await? else {
+        bail!("unexpected answer from the daemon");
+    };
+    if folder.trusted {
+        return Ok(true);
+    }
+    println!(
+        "Agents can run code from {} without asking, such as its hooks and settings.",
+        folder.project.path.display()
+    );
+    show("Do you trust this project? [y/N] ");
+    let answer = input.next_line().await?.unwrap_or_default();
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        println!("Nothing was started.");
+        return Ok(false);
+    }
+    request(client, Request::TrustFolder(folder.project)).await?;
+    Ok(true)
 }
 
 /// Shows an existing session.
@@ -226,16 +235,21 @@ impl<W: Write> Screen<W> {
             Entry::InterruptAsked { from } => {
                 self.print(&format!("\n[{} stopped the turn]\n", from.client));
             }
+            Entry::TerminalStarted { from } => {
+                let text = "continues in a terminal. Leave with Ctrl-D and open it again";
+                self.print(&format!("\n[{}: {text}]\n", from.client));
+            }
             Entry::AgentStopped(reason) => {
                 self.open.clear();
                 match reason {
-                    StopReason::Idle => {}
+                    StopReason::Idle | StopReason::Moved => {}
                     StopReason::Asked => self.print("[agent stopped]\n"),
                     StopReason::DaemonLost => {
                         self.print(
                             "\n[the daemon ended unexpectedly, and the agent was stopped]\n",
                         );
                     }
+                    StopReason::TerminalLost => self.print("\n[the terminal was lost]\n"),
                     StopReason::Exited { message } => {
                         self.print(&format!("\n[the agent ended: {message}]\n"));
                     }
@@ -439,7 +453,7 @@ fn show(text: &str) {
 #[cfg(test)]
 mod tests {
     use sente_core::adapter::{Agent, Mode};
-    use sente_core::api::{ActsFor, Place, Sender, SessionEvent};
+    use sente_core::api::{ActsFor, Interface, Sender, SessionEvent};
     use sente_core::event::{ApprovalKind, ApprovalOption, Capabilities};
     use serde_json::Value;
 
@@ -452,6 +466,7 @@ mod tests {
             capabilities: Capabilities {
                 streams_tool_output: true,
             },
+            interface: Interface::Chat,
             mode: Mode::Ask,
             model: None,
             effort: None,
@@ -520,6 +535,15 @@ mod tests {
                 option(ApprovalKind::Deny, "Deny"),
             ],
         }))
+    }
+
+    #[test]
+    fn a_saved_session_does_not_look_like_an_agent_that_waits() {
+        let mut info = screen().info;
+        info.state = SessionState::Idle;
+        assert_eq!(describe(&info), "idle");
+        info.agent_running = false;
+        assert_eq!(describe(&info), "stopped");
     }
 
     #[test]

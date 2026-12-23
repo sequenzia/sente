@@ -56,6 +56,20 @@ pub async fn stop_leftovers(processes: &[ProcessId], timeouts: StopTimeouts) -> 
     tree.names()
 }
 
+/// Follows a program that something else runs, and everything under it.
+pub struct Followed(Tree);
+
+impl Followed {
+    pub fn new(pid: u32) -> Self {
+        Self(Tree::new(pid))
+    }
+
+    pub fn processes(&mut self) -> Vec<ProcessId> {
+        self.0.refresh();
+        self.0.processes()
+    }
+}
+
 /// How long [`AgentProcess::stop`] waits after each step before trying a stronger one.
 #[derive(Debug, Clone, Copy)]
 pub struct StopTimeouts {

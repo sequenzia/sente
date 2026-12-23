@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use sente_core::adapter::Agent;
-use sente_core::api::{AgentUsage, Overview, Reply, Request, SessionInfo, SessionState};
+use sente_core::api::{AgentUsage, Interface, Overview, Reply, Request, SessionInfo, SessionState};
 use sente_daemon::client::Client;
 
 const SHORT_ID: usize = 8;
@@ -45,10 +45,14 @@ pub fn print(mut overview: Overview) {
             None => String::new(),
         };
         println!(
-            "{}  {:<12} {:<7} {:<24} {:>4}  {}",
+            "{}  {:<12} {:<7} {:<9} {:<24} {:>4}  {}",
             short(&info.id),
             describe(info),
             name(info.agent),
+            match info.interface {
+                Interface::Chat => "chat",
+                Interface::Terminal => "terminal",
+            },
             format!("{}{worktree}", project.to_string_lossy()),
             age(info.changed_at),
             info.title.as_deref().unwrap_or("(no prompt yet)"),
@@ -73,6 +77,7 @@ pub fn describe(info: &SessionInfo) -> &'static str {
         SessionState::Starting => "starting",
         SessionState::Working => "working",
         SessionState::NeedsYou => "needs you",
+        SessionState::Idle if !info.agent_running => "stopped",
         SessionState::Idle => "idle",
         SessionState::UsageLimit { .. } => "usage limit",
         SessionState::Interrupted => "interrupted",

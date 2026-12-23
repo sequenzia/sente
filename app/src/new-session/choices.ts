@@ -82,6 +82,7 @@ export function toRequest(choices: Choices, folder: FolderInfo): Request {
       workspace: usesWorktree(choices, folder)
         ? { type: "new_worktree", data: { name: worktreeName.trim() || null } }
         : { type: "folder" },
+      terminal: null,
     },
   };
 }

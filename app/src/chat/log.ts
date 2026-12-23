@@ -43,10 +43,19 @@ export interface Log {
   /** Approvals and questions without an answer. */
   open: readonly OpenRequest[];
   isTurnRunning: boolean;
+  /** The agent has moved to its own terminal, and nothing more is said here. */
+  isInTerminal: boolean;
   nextKey: number;
 }
 
-export const EMPTY: Log = { last: 0, items: [], open: [], isTurnRunning: false, nextKey: 0 };
+export const EMPTY: Log = {
+  last: 0,
+  items: [],
+  open: [],
+  isTurnRunning: false,
+  isInTerminal: false,
+  nextKey: 0,
+};
 
 interface Draft extends Log {
   items: Item[];
@@ -108,6 +117,12 @@ function addEntry(log: Draft, entry: Entry): void {
       note(log, from ? `Stopped ${from}.` : "You stopped this turn.");
       break;
     }
+    case "terminal_started":
+      if (!log.isInTerminal) {
+        log.isInTerminal = true;
+        note(log, "The agent runs in its own terminal from here on.");
+      }
+      break;
     case "agent_stopped":
       endAgent(log, entry.data);
       break;
@@ -218,9 +233,13 @@ function endAgent(log: Draft, reason: StopReason): void {
     const end = (tool: Tool): Tool => (tool.outcome ? tool : { ...tool, outcome: "interrupted" });
     return { ...item, tools: item.tools.map(end) };
   });
+  if (log.isInTerminal) {
+    return;
+  }
   switch (reason.type) {
     // Nothing the user needs to know. The next prompt starts the agent again.
     case "idle":
+    case "moved":
       break;
     case "asked":
       note(log, "The agent was stopped. Your next message starts it again.");
@@ -230,6 +249,9 @@ function endAgent(log: Draft, reason: StopReason): void {
         log,
         "Sente's background program ended unexpectedly, so the agent was stopped. Your next message starts it again.",
       );
+      break;
+    // Only happens in a terminal.
+    case "terminal_lost":
       break;
     case "exited":
       note(

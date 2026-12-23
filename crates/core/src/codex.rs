@@ -28,6 +28,8 @@ enum Call {
     ListModels,
     ReadConfig,
     OpenThread,
+    NameThread,
+    StoreSettings,
     StartTurn,
     Steer,
     Interrupt,
@@ -63,8 +65,12 @@ pub struct Codex {
     version: String,
     account: Option<Value>,
     models: Option<Vec<Model>>,
+    /// The user's own settings say whether to trust this folder.
+    has_trust_level: bool,
     /// Empty until Codex has opened the thread.
     thread: String,
+    /// The agent's own terminal can continue the thread as it is.
+    settings_stored: bool,
     /// The model Codex chose, which Plan mode has to repeat.
     model: String,
     turn: Turn,
@@ -95,12 +101,14 @@ impl Codex {
 
     pub fn new(options: StartOptions) -> Self {
         Self {
-            options,
             calls: HashMap::new(),
             next_id: 0,
             version: String::new(),
             account: None,
             models: None,
+            has_trust_level: false,
+            settings_stored: !options.for_terminal,
+            options,
             thread: String::new(),
             model: String::new(),
             turn: Turn::None,
@@ -126,6 +134,8 @@ impl Codex {
             Call::ReadConfig => "config/read",
             Call::OpenThread if self.options.resume.is_some() => "thread/resume",
             Call::OpenThread => "thread/start",
+            Call::NameThread => "thread/name/set",
+            Call::StoreSettings => "thread/settings/update",
             Call::StartTurn => "turn/start",
             Call::Steer => "turn/steer",
             Call::Interrupt => "turn/interrupt",
@@ -142,15 +152,60 @@ impl Codex {
             .find_map(|folder| projects[folder.to_string_lossy().as_ref()]["trust_level"].as_str())
     }
 
-    fn thread_params(&self, has_trust_level: bool) -> Value {
+    /// Who decides about risky actions.
+    fn reviewer(&self) -> &'static str {
+        match self.options.mode {
+            Mode::Auto => "auto_review",
+            Mode::Ask | Mode::Plan => "user",
+        }
+    }
+
+    fn plan_mode(&self) -> Value {
+        json!({
+            "mode": "plan",
+            "settings": {
+                "model": self.model,
+                "reasoning_effort": self.options.effort,
+                "developer_instructions": null,
+            },
+        })
+    }
+
+    /// Codex's terminal takes the reviewer, the effort and Plan mode only from the thread.
+    fn store_settings(&mut self, step: &mut Step) {
+        // Codex does not save a thread without a turn, unless it has a name.
+        if self.options.resume.is_none() {
+            let folder = self.options.cwd.file_name().unwrap_or_default();
+            let name = match folder.to_string_lossy() {
+                name if name.is_empty() => "Sente".into(),
+                name => name,
+            };
+            let params = json!({"threadId": self.thread, "name": name});
+            self.call(step, Call::NameThread, params);
+        }
+        let mut params = json!({
+            "threadId": self.thread,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": self.reviewer(),
+        });
+        if let Some(model) = &self.options.model {
+            params["model"] = model.as_str().into();
+        }
+        if let Some(effort) = &self.options.effort {
+            params["effort"] = effort.as_str().into();
+        }
+        if self.options.mode == Mode::Plan {
+            params["collaborationMode"] = self.plan_mode();
+        }
+        self.call(step, Call::StoreSettings, params);
+    }
+
+    fn thread_params(&self) -> Value {
         let mut params = json!({
             "cwd": self.options.cwd,
             "sandbox": "workspace-write",
             "approvalPolicy": "on-request",
-            "approvalsReviewer": match self.options.mode {
-                Mode::Auto => "auto_review",
-                Mode::Ask | Mode::Plan => "user",
-            },
+            "approvalsReviewer": self.reviewer(),
         });
         if let Some(model) = &self.options.model {
             params["model"] = model.as_str().into();
@@ -161,7 +216,7 @@ impl Codex {
         }
         // Without a trust level, Codex permanently marks the folder as trusted in the user's
         // settings. Giving one here keeps it to this session.
-        if !has_trust_level {
+        if !self.has_trust_level {
             let project = self.options.project.to_string_lossy();
             params["config"] = json!({"projects": {project: {"trust_level": "trusted"}}});
         }
@@ -206,12 +261,20 @@ impl Codex {
                     let message = message.to_owned();
                     step.push(raw, EventKind::Notice { message });
                 }
-                let params = self.thread_params(trust.is_some());
+                self.has_trust_level = trust.is_some();
+                let params = self.thread_params();
                 self.call(&mut step, Call::OpenThread, params);
             }
             Some(Call::OpenThread) => {
                 self.thread = text(result, "/thread/id").to_owned();
                 self.model = text(result, "/model").to_owned();
+                if self.options.for_terminal {
+                    self.store_settings(&mut step);
+                }
+                self.ready(&mut step, raw);
+            }
+            Some(Call::StoreSettings) => {
+                self.settings_stored = true;
                 self.ready(&mut step, raw);
             }
             Some(Call::StartTurn) => {
@@ -228,7 +291,7 @@ impl Codex {
                 }
             }
             Some(Call::Steer) => self.steering = None,
-            Some(Call::Interrupt | Call::TerminateTerminal) | None => {}
+            Some(Call::NameThread | Call::Interrupt | Call::TerminateTerminal) | None => {}
         }
         if step.events.is_empty() {
             step.events = other(raw, "response").events;
@@ -236,13 +299,12 @@ impl Codex {
         step
     }
 
-    /// Reports that the session is ready once the last of three answers is in. They arrive in any
-    /// order.
+    /// Reports that the session is ready once every answer it needs is in. They arrive in any order.
     fn ready(&self, step: &mut Step, raw: &Arc<str>) {
         let (Some(account), Some(models)) = (&self.account, &self.models) else {
             return;
         };
-        if self.thread.is_empty() {
+        if self.thread.is_empty() || !self.settings_stored {
             return;
         }
         step.push(
@@ -308,14 +370,7 @@ impl Codex {
             params["effort"] = effort.as_str().into();
         }
         if self.options.mode == Mode::Plan {
-            params["collaborationMode"] = json!({
-                "mode": "plan",
-                "settings": {
-                    "model": self.model,
-                    "reasoning_effort": self.options.effort,
-                    "developer_instructions": null,
-                },
-            });
+            params["collaborationMode"] = self.plan_mode();
         }
         self.call(step, Call::StartTurn, params);
     }
@@ -618,6 +673,29 @@ impl Adapter for Codex {
             .extra_args(args)
             .build_command()?;
         Ok(command)
+    }
+
+    /// `--model` would replace the thread's effort with the user's default, and Codex warns that
+    /// setting the effort or the reviewer with `-c` is deprecated.
+    fn terminal_args(&self) -> Vec<String> {
+        let mut args: Vec<_> = [
+            "resume",
+            &self.thread,
+            "--no-daemon",
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+        ]
+        .map(str::to_owned)
+        .into();
+        if !self.has_trust_level {
+            let project = json!(self.options.project.to_string_lossy());
+            let trust = format!("projects={{{project}={{trust_level=\"trusted\"}}}}");
+            args.extend(["-c".to_owned(), trust]);
+        }
+        args.extend_from_slice(&self.options.extra_args);
+        args
     }
 
     fn open(&mut self) -> Step {

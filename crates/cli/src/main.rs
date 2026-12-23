@@ -1,6 +1,8 @@
 mod chat;
+mod keys;
 mod probe;
 mod sessions;
+mod terminal;
 mod turn;
 mod workspace;
 
@@ -10,10 +12,16 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use sente_core::adapter::{Agent, Mode};
-use sente_core::api::{ActsFor, NewSession, Place, Request, Sender, Workspace};
+use sente_core::api::{
+    ActsFor, ErrorCode, Interface, NewSession, Place, Reply, Request, Sender, SessionState,
+    Workspace,
+};
 use sente_daemon::Settings;
 use sente_daemon::client::Client;
 use sente_daemon::location::Location;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use crate::terminal::Console;
 
 /// Drives coding agents from the command line.
 #[derive(Parser)]
@@ -24,15 +32,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check the connection to an agent. Runs real turns, which use your plan.
+    /// Check the connection to an agent, which runs real turns that use your plan. Or check the
+    /// installed herdr-core, which runs none.
     Probe {
-        agent: AgentName,
+        what: ProbeName,
         /// Run only these checks, such as `3,4`.
         #[arg(long, value_delimiter = ',')]
         only: Vec<usize>,
-        /// Save each session in this folder, without account details.
+        /// Save each session with the agent in this folder, without account details.
         #[arg(long)]
         record: Option<PathBuf>,
+        /// Use this model instead of the agent's smallest one.
         #[arg(long)]
         model: Option<String>,
     },
@@ -55,11 +65,21 @@ enum Command {
         /// Work in the folder itself, even if another session is active there.
         #[arg(long, conflicts_with = "worktree")]
         here: bool,
+        /// Use the agent's own terminal instead of a chat.
+        #[arg(long)]
+        terminal: bool,
     },
     /// List every session.
     Ls,
     /// Open a session, given the start of its ID. Several terminals can have the same one open.
     Open { session: String },
+    /// Continue a chat in the agent's own terminal. It cannot become a chat again.
+    Move {
+        session: String,
+        /// Also when this ends a turn or a command that is still running.
+        #[arg(long)]
+        stop_work: bool,
+    },
     /// Stop a session's agent. The next prompt continues the conversation.
     Stop { session: String },
     /// Remove a session's worktree and keep its branch.
@@ -86,6 +106,13 @@ enum DaemonCommand {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProbeName {
+    Claude,
+    Codex,
+    Terminals,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -127,11 +154,18 @@ impl From<ModeName> for Mode {
 async fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Probe {
-            agent,
+            what,
             only,
             record,
             model,
-        } => return probe::run(agent.into(), model, &only, record).await,
+        } => {
+            let agent = match what {
+                ProbeName::Claude => Agent::Claude,
+                ProbeName::Codex => Agent::Codex,
+                ProbeName::Terminals => return probe::terminals(&only).await,
+            };
+            return probe::run(agent, model, &only, record).await;
+        }
         Command::Chat {
             agent,
             mode,
@@ -140,6 +174,7 @@ async fn main() -> Result<ExitCode> {
             effort,
             worktree,
             here,
+            terminal,
         } => {
             let new = NewSession {
                 agent: agent.into(),
@@ -152,14 +187,50 @@ async fn main() -> Result<ExitCode> {
                     None if here => Workspace::Folder,
                     None => Workspace::Automatic,
                 },
+                terminal: None,
             };
-            chat::start(connect().await?, new).await?;
+            if terminal {
+                start_terminal(new).await?;
+            } else {
+                chat::start(connect().await?, new).await?;
+            }
         }
         Command::Ls => sessions::print(sessions::overview(&mut connect().await?).await?),
         Command::Open { session } => {
             let mut client = connect().await?;
             let info = sessions::find(&mut client, &session).await?;
-            chat::join(client, info).await?;
+            match info.interface {
+                Interface::Chat => chat::join(client, info).await?,
+                Interface::Terminal => {
+                    let console = Console::open().await?;
+                    if !info.agent_running && info.state != SessionState::Starting {
+                        let start = Request::StartTerminal {
+                            session: info.id.clone(),
+                            screen: console.screen()?,
+                        };
+                        send(&mut client, start).await?;
+                    }
+                    terminal::show(client, connect().await?, &info.id, console).await?;
+                }
+            }
+        }
+        Command::Move { session, stop_work } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?.id;
+            let console = Console::open().await?;
+            let request = Request::MoveToTerminal {
+                session: session.clone(),
+                screen: console.screen()?,
+                stop_work,
+            };
+            match client.request(request).await? {
+                Ok(_) => {}
+                Err(error) if error.code == ErrorCode::TurnRunning => {
+                    bail!("{} To do it anyway, add --stop-work.", error.message)
+                }
+                Err(error) => bail!(error.message),
+            }
+            terminal::show(client, connect().await?, &session, console).await?;
         }
         Command::Stop { session } => {
             let mut client = connect().await?;
@@ -184,11 +255,33 @@ async fn main() -> Result<ExitCode> {
         Command::Daemon {
             command: DaemonCommand::Stop { force },
         } => match Client::connect(&Location::of_user()?, &sender()).await? {
-            Some((mut client, _)) => send(&mut client, Request::Shutdown { force }).await?,
+            Some((mut client, _)) => {
+                let shutdown = Request::Shutdown {
+                    force,
+                    keep_terminals: false,
+                };
+                send(&mut client, shutdown).await?;
+            }
             None => println!("The daemon is not running."),
         },
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn start_terminal(mut new: NewSession) -> Result<()> {
+    let mut client = connect().await?;
+    let mut input = BufReader::new(tokio::io::stdin()).lines();
+    if !chat::is_trusted(&mut client, &new.folder, &mut input).await? {
+        return Ok(());
+    }
+    let console = Console::open().await?;
+    new.terminal = Some(console.screen()?);
+    let info = match client.request(Request::StartSession(new)).await? {
+        Ok(Reply::Session(info)) => info,
+        Ok(_) => bail!("unexpected answer from the daemon"),
+        Err(error) => bail!(error.message),
+    };
+    terminal::show(client, connect().await?, &info.id, console).await
 }
 
 async fn connect() -> Result<Client> {

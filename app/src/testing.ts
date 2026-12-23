@@ -15,6 +15,7 @@ export function session(fields: Partial<SessionInfo> = {}): SessionInfo {
     id: "a",
     agent: "claude",
     capabilities: { streams_tool_output: false },
+    interface: "chat",
     mode: "ask",
     model: null,
     effort: null,

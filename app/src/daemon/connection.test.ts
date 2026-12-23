@@ -231,7 +231,8 @@ test("ending the daemon on purpose does not start a new one", async () => {
   await connected();
   vi.setSystemTime(Date.now() + 60_000);
   const ending = daemon.end();
-  expect(shell.sent.at(-1)?.request).toEqual({ type: "shutdown", data: { force: true } });
+  const data = { force: true, keep_terminals: false };
+  expect(shell.sent.at(-1)?.request).toEqual({ type: "shutdown", data });
   // It can be gone before its answer arrives.
   shell.tell({ type: "closed" });
   await ending;

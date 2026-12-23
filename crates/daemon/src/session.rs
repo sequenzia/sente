@@ -1,14 +1,16 @@
 //! One task per session. It owns the agent, everything the agent is waiting for, and the clients
 //! that have the session open.
 
+mod terminal;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use sente_core::adapter::StartOptions;
 use sente_core::api::{
-    AgentModels, AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, OpenRequest, Reply, Sender,
-    SessionEvent, SessionState, StopReason,
+    AgentModels, AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, Interface, OpenRequest,
+    Reply, Screen, Sender, SessionEvent, SessionState, StopReason,
 };
 use sente_core::environment::Login;
 use sente_core::event::{Event, EventKind, PlanUsage, QuestionAnswer, ToolOutcome, TurnOutcome};
@@ -17,8 +19,10 @@ use sente_core::session::Session as Agent;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval, timeout_at};
 
+use self::terminal::Terminal;
 use crate::folders::Git;
-use crate::hub::Hub;
+use crate::herdr::Update;
+use crate::hub::{Hub, is_busy};
 use crate::now;
 use crate::server::{Answer, Client};
 use crate::storage::Record;
@@ -39,8 +43,13 @@ pub enum Message {
         answer: Answer,
     },
     ClientGone(u64),
+    /// Something happened in the session's terminal.
+    Terminal(Update),
     /// The daemon is ending. Answered once the agent is gone.
-    End(oneshot::Sender<()>),
+    End {
+        keep_terminal: bool,
+        done: oneshot::Sender<()>,
+    },
 }
 
 pub enum Action {
@@ -62,12 +71,35 @@ pub enum Action {
     RemoveWorktree {
         discard_changes: bool,
     },
+    MoveToTerminal {
+        screen: Screen,
+        stop_work: bool,
+    },
+    StartTerminal {
+        screen: Screen,
+    },
+}
+
+impl Action {
+    /// In a terminal, the user does this directly.
+    fn is_for_chats(&self) -> bool {
+        matches!(
+            self,
+            Self::Prompt(_)
+                | Self::Interrupt
+                | Self::ChooseOption { .. }
+                | Self::AnswerQuestions { .. }
+        )
+    }
 }
 
 /// Where a session comes from when its task starts.
 pub enum Origin {
-    New,
+    /// With the first screen and who asked for it, if the agent runs in its own terminal.
+    New(Option<(Screen, Sender)>),
     Stored,
+    /// The previous daemon may have left the agent running in its terminal.
+    InTerminal,
     /// The previous daemon ended without stopping the agent.
     Crashed,
 }
@@ -78,6 +110,8 @@ pub struct SessionTask {
     /// What the database and the watching clients have.
     published: Record,
     agent: Option<Agent>,
+    /// Instead of `agent`, if it runs in its own terminal.
+    terminal: Option<Terminal>,
     /// The agent's own ID of the conversation, from when it is ready.
     ready_id: Option<String>,
     /// The agent is being started and does not accept prompts yet.
@@ -102,6 +136,7 @@ impl SessionTask {
             resting: record.info.state.clone(),
             record,
             agent: None,
+            terminal: None,
             ready_id: None,
             starting: false,
             turn_running: false,
@@ -115,8 +150,13 @@ impl SessionTask {
 
     pub async fn run(mut self, mut messages: mpsc::UnboundedReceiver<Message>, origin: Origin) {
         let started = match origin {
-            Origin::New => self.start().await,
+            Origin::New(None) => self.start().await,
+            Origin::New(Some((screen, from))) => self.start_terminal(screen, from).await,
             Origin::Stored => Ok(()),
+            Origin::InTerminal => {
+                self.terminal = Some(Terminal::not_found_yet());
+                Ok(())
+            }
             Origin::Crashed => self.recover().await,
         };
         if let Err(error) = started {
@@ -125,6 +165,7 @@ impl SessionTask {
         self.publish();
 
         let mut check = interval(self.hub.settings.check_every);
+        let mut check_terminal = interval(self.hub.settings.check_every);
         loop {
             let result = tokio::select! {
                 message = messages.recv() => match message {
@@ -136,7 +177,12 @@ impl SessionTask {
                         self.clients.retain(|client| client.id() != id);
                         Ok(())
                     }
-                    Some(Message::End(done)) => {
+                    Some(Message::Terminal(update)) => self.receive_update(update).await,
+                    Some(Message::End { keep_terminal, done }) => {
+                        if keep_terminal && self.terminal.is_some() {
+                            done.send(()).ok();
+                            return;
+                        }
                         if let Err(error) = self.stop(StopReason::Asked).await {
                             self.fail(&error).await;
                         }
@@ -150,6 +196,10 @@ impl SessionTask {
                     Some(event) => self.receive(event).await,
                     None => self.agent_exited().await,
                 },
+                _ = check_terminal.tick(), if self.terminal.is_some() => {
+                    self.check_terminal();
+                    Ok(())
+                }
                 _ = check.tick(), if self.agent.is_some() => self.check().await,
             };
             if let Err(error) = result {
@@ -177,12 +227,9 @@ impl SessionTask {
         Ok(())
     }
 
-    async fn start(&mut self) -> Result<()> {
-        self.starting = true;
-        self.publish();
-        self.stop_old_processes().await?;
+    fn options(&self) -> StartOptions {
         let info = &self.record.info;
-        let options = StartOptions {
+        StartOptions {
             cwd: info.folder.path.clone(),
             project: info.project.path.clone(),
             mode: info.mode,
@@ -190,10 +237,18 @@ impl SessionTask {
             model: info.model.clone(),
             effort: info.effort.clone(),
             resume: self.record.native_id.clone(),
+            for_terminal: false,
             extra_args: Vec::new(),
-        };
+        }
+    }
+
+    async fn start(&mut self) -> Result<()> {
+        self.starting = true;
+        self.publish();
+        self.stop_old_processes().await?;
         let environment = self.hub.environment().await?;
-        let mut agent = Agent::spawn(info.agent, options, environment, None)?;
+        let agent = self.record.info.agent;
+        let mut agent = Agent::spawn(agent, self.options(), environment, None)?;
         // Stored before anything else happens, so that a crash can never lose track of the agent.
         self.record.processes = agent.processes();
         self.agent = Some(agent);
@@ -202,6 +257,10 @@ impl SessionTask {
     }
 
     async fn act(&mut self, action: Action, from: Sender, client: Client, answer: Answer) {
+        if self.record.info.interface == Interface::Terminal && action.is_for_chats() {
+            let message = "This session runs in its own terminal.";
+            return answer.send(Err(ApiError::new(ErrorCode::Failed, message)));
+        }
         let result = match action {
             Action::Open { after } => {
                 self.open(after, client, answer);
@@ -221,6 +280,10 @@ impl SessionTask {
             Action::RemoveWorktree { discard_changes } => {
                 self.remove_worktree(discard_changes).await
             }
+            Action::MoveToTerminal { screen, stop_work } => {
+                self.move_to_terminal(screen, stop_work, from).await
+            }
+            Action::StartTerminal { screen } => self.start_terminal_again(screen, from).await,
         };
         // Others should see the result of a request no later than the one who asked.
         self.publish();
@@ -249,18 +312,7 @@ impl SessionTask {
                 "The agent is still working on the previous prompt.",
             ));
         }
-        let removed = self
-            .record
-            .info
-            .worktree
-            .as_ref()
-            .is_some_and(|w| w.removed);
-        if removed {
-            return Err(ApiError::new(
-                ErrorCode::Failed,
-                "This session's worktree has been removed.",
-            ));
-        }
+        self.check_worktree()?;
         if self.agent.is_none()
             && let Err(error) = self.start().await
         {
@@ -279,6 +331,17 @@ impl SessionTask {
         }
         self.record.info.detail = None;
         self.log(Entry::Prompt { text, from }, None)?;
+        Ok(())
+    }
+
+    fn check_worktree(&self) -> Result<(), ApiError> {
+        let worktree = self.record.info.worktree.as_ref();
+        if worktree.is_some_and(|worktree| worktree.removed) {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "This session's worktree has been removed.",
+            ));
+        }
         Ok(())
     }
 
@@ -367,7 +430,8 @@ impl SessionTask {
     }
 
     async fn remove_worktree(&mut self, discard_changes: bool) -> Result<(), ApiError> {
-        if self.turn_running || self.starting {
+        let is_busy = self.terminal.is_some() && is_busy(&self.record.info);
+        if self.turn_running || self.starting || is_busy {
             return Err(ApiError::new(
                 ErrorCode::TurnRunning,
                 "The agent is still working in this worktree.",
@@ -543,6 +607,9 @@ impl SessionTask {
 
     /// Stops the agent, after letting it save a turn that is still running.
     async fn stop(&mut self, reason: StopReason) -> Result<()> {
+        if self.terminal.is_some() {
+            return self.stop_terminal(reason).await;
+        }
         let was_busy = self.turn_running || self.starting;
         if self.turn_running
             && let Some(agent) = &mut self.agent
@@ -615,6 +682,9 @@ impl SessionTask {
     async fn fail(&mut self, error: &anyhow::Error) {
         if let Some(agent) = self.agent.take() {
             agent.stop().await.ok();
+        }
+        if self.terminal.take().is_some() {
+            self.hub.terminals.end(&self.record.info.id).await.ok();
         }
         let message = format!("{error:#}");
         eprintln!("session {}: {message}", self.record.info.id);
@@ -718,13 +788,15 @@ impl SessionTask {
 
     /// Stores the session and tells everyone who is watching, if anything has changed.
     fn publish(&mut self) {
-        self.record.info.agent_running = self.agent.is_some();
+        self.record.info.agent_running = self.agent.is_some() || self.terminal.is_some();
         self.record.info.state = if !self.record.info.waiting.is_empty() {
             SessionState::NeedsYou
         } else if self.starting {
             SessionState::Starting
         } else if self.turn_running {
             SessionState::Working
+        } else if let Some(state) = self.terminal.as_ref().and_then(Terminal::state) {
+            state
         } else {
             self.resting.clone()
         };

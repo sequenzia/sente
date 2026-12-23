@@ -93,6 +93,7 @@ test("the request says what was chosen", () => {
       effort: null,
       folder: place("/code/ferry/web"),
       workspace: { type: "folder" },
+      terminal: null,
     },
   });
   const workspace = (worktreeName: string) =>

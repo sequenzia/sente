@@ -1,6 +1,9 @@
 //! Runs the real daemon as its own process, with stand-in agents that play recorded sessions.
 #![cfg(target_os = "macos")]
 
+#[path = "daemon/terminals.rs"]
+mod terminals;
+
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -50,8 +53,8 @@ impl World {
         let name = &uuid::Uuid::new_v4().simple().to_string()[..12];
         let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
         std::fs::create_dir_all(folder.join("bin")).unwrap();
-        for agent in ["claude", "codex"] {
-            std::os::unix::fs::symlink(HELPER, folder.join("bin").join(agent)).unwrap();
+        for program in ["claude", "codex", "hc"] {
+            std::os::unix::fs::symlink(HELPER, folder.join("bin").join(program)).unwrap();
         }
         let world = Self {
             location: Location::in_folder(&folder.join("data")),
@@ -127,7 +130,7 @@ impl World {
         std::fs::write(folder.join("notes.txt"), "hello\n").unwrap();
         std::fs::write(folder.join(".stand-in"), script).unwrap();
         git(&folder, &["init", "--quiet", "--initial-branch=main"]);
-        let ignored = ".stand-in\n.launches\n.received\n.children\n.release\n";
+        let ignored = ".stand-in\n.variables\n.launches\n.received\n.children\n.release\n";
         std::fs::write(folder.join(".git/info/exclude"), ignored).unwrap();
         git(&folder, &["add", "."]);
         let author = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
@@ -411,6 +414,7 @@ fn new_session(agent: Agent, folder: &Path, workspace: Workspace) -> Request {
         effort: None,
         folder: Place::local(folder),
         workspace,
+        terminal: None,
     })
 }
 
@@ -1064,11 +1068,21 @@ async fn ending_the_daemon_stops_every_agent() {
         .await;
     let force = false;
     assert_eq!(
-        viewer.refused(Request::Shutdown { force }).await,
+        viewer
+            .refused(Request::Shutdown {
+                force,
+                keep_terminals: false
+            })
+            .await,
         ErrorCode::TurnRunning
     );
 
-    viewer.ok(Request::Shutdown { force: true }).await;
+    viewer
+        .ok(Request::Shutdown {
+            force: true,
+            keep_terminals: false,
+        })
+        .await;
     let status = world.daemon.take().unwrap().wait().unwrap();
     assert!(status.success());
     assert!(!world.location.socket().exists());
@@ -1141,7 +1155,12 @@ async fn clients_start_one_daemon_together() {
         .await
         .id;
     other.until_state(&id, SessionState::Idle).await;
-    viewer.ok(Request::Shutdown { force: true }).await;
+    viewer
+        .ok(Request::Shutdown {
+            force: true,
+            keep_terminals: false,
+        })
+        .await;
 }
 
 #[tokio::test]

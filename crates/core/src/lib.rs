@@ -6,6 +6,7 @@ mod claude;
 mod codex;
 pub mod environment;
 pub mod event;
+pub mod frames;
 pub mod process;
 pub mod recording;
 pub mod session;

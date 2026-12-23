@@ -60,6 +60,26 @@ impl Claude {
         }
     }
 
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// The options that the crate cannot set. It has no value for `auto` and still uses the old name
+    /// for `manual`.
+    fn settings(&self) -> Vec<String> {
+        let mode = match self.options.mode {
+            Mode::Auto => "auto",
+            Mode::Ask => "manual",
+            Mode::Plan => "plan",
+        };
+        let mut args = vec!["--permission-mode".to_owned(), mode.to_owned()];
+        if let Some(effort) = &self.options.effort {
+            args.extend(["--effort".to_owned(), effort.clone()]);
+        }
+        args.extend_from_slice(&self.options.extra_args);
+        args
+    }
+
     fn receive_control_response(&mut self, raw: &Arc<str>, message: &Value) -> Step {
         let request = text(message, "/response/request_id");
         if request == SETTINGS {
@@ -325,20 +345,21 @@ impl Adapter for Claude {
             builder = builder.model(model);
         }
         let mut command = builder.build_command()?;
-        // The crate has no value for `auto` and still uses the old name for `manual`.
-        command.args([
-            "--permission-mode",
-            match self.options.mode {
-                Mode::Auto => "auto",
-                Mode::Ask => "manual",
-                Mode::Plan => "plan",
-            },
-        ]);
-        if let Some(effort) = &self.options.effort {
-            command.args(["--effort", effort]);
-        }
-        command.args(&self.options.extra_args);
+        command.args(self.settings());
         Ok(command)
+    }
+
+    fn terminal_args(&self) -> Vec<String> {
+        let id = match self.options.resume {
+            Some(_) => "--resume",
+            None => "--session-id",
+        };
+        let mut args = vec![id.to_owned(), self.session_id.clone()];
+        if let Some(model) = &self.options.model {
+            args.extend(["--model".to_owned(), model.clone()]);
+        }
+        args.extend(self.settings());
+        args
     }
 
     fn open(&mut self) -> Step {
@@ -602,6 +623,7 @@ mod tests {
             model: None,
             effort: None,
             resume: None,
+            for_terminal: false,
             extra_args: Vec::new(),
         });
         let mut item = |message: Value| {

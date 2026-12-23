@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use sente_core::api::{
-    ApiError, ClientMessage, DaemonMessage, Hello, PROTOCOL_VERSION, Reply, Request, Sender,
-    Welcome,
+    ApiError, ClientMessage, DaemonMessage, Hello, PROTOCOL_VERSION, Reply, Request, Screen,
+    Sender, Welcome,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, ReadHalf, WriteHalf};
 use tokio::time::{Instant, sleep};
@@ -26,6 +26,12 @@ pub struct Client {
     next_id: u64,
     /// Received while waiting for an answer.
     updates: VecDeque<DaemonMessage>,
+}
+
+/// A connection that carries only [`sente_core::frames`].
+pub struct Terminal {
+    pub output: BufReader<ReadHalf<Stream>>,
+    pub input: WriteHalf<Stream>,
 }
 
 impl Client {
@@ -46,7 +52,10 @@ impl Client {
                 let replaced = !welcome.turn_running
                     && is_older(&welcome)
                     && client
-                        .request(Request::Shutdown { force: false })
+                        .request(Request::Shutdown {
+                            force: false,
+                            keep_terminals: true,
+                        })
                         .await?
                         .is_ok();
                 if !replaced {
@@ -107,6 +116,24 @@ impl Client {
                 update => self.updates.push_back(update),
             }
         }
+    }
+
+    /// Turns this connection into the terminal of a session. Nothing else may have used it before.
+    pub async fn attach(
+        mut self,
+        session: &str,
+        screen: Screen,
+        history: u32,
+    ) -> Result<Result<Terminal, ApiError>> {
+        let attach = Request::AttachTerminal {
+            session: session.to_owned(),
+            screen,
+            history,
+        };
+        Ok(self.request(attach).await?.map(|_| Terminal {
+            output: self.lines.into_inner(),
+            input: self.stream,
+        }))
     }
 
     /// Sends a request and returns its ID. The answer arrives through [`Client::next`].
