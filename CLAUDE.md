@@ -9,6 +9,7 @@ Sente is a native desktop control plane for running several AI coding agents (Cl
 **Phase 0 is done:** a command-line program that drives both agents. There is no daemon, database or UI yet.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
+- `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan, the current step.
 
 Read the relevant handoff before starting work. Topics marked "Decided" are settled. Raise it with the user if results contradict one. Each phase needs the user's go-ahead.
 

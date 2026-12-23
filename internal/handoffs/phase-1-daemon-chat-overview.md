@@ -1,0 +1,186 @@
+# Phase 1: daemon, chat and overview
+
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. Part A is in progress.
+
+## Start here
+
+Phase 1 turns the Phase 0 command-line program into a first usable app: you start Claude and Codex sessions in several repositories, see them all on one screen, and chat with each one. A background daemon owns the agents, so closing the window does not stop them.
+
+1. Read this file. It covers how to do Phase 1.
+2. Read [sente-agent-control-plane.md](sente-agent-control-plane.md) for the design, the decisions and the [Phase 0 results](sente-agent-control-plane.md#phase-0-results).
+3. Stop where the steps say so. Part B does not start until the user has tried Part A.
+
+## Decisions
+
+The user agreed to all six on 2026-12-22.
+
+| # | Question | Decision | Why |
+|---|---|---|---|
+| 1 | How should folder trust work? | Sente asks once per repository and remembers the answer. It passes trust to Codex for that session only | Otherwise Codex trusts every folder permanently without asking, and Claude's chat mode never asks at all |
+| 2 | What should happen to agents that sit idle? | Stop the process after 15 minutes, unless a command is still running under it. The next prompt resumes the session | An idle Claude uses about 140 MB. Resuming passed in all three full Phase 0 runs |
+| 3 | Where should worktrees go? | `~/.sente/worktrees/<repo>/<name>`, on a branch named `sente/<name>` | It keeps your repositories clean. The usual Mac app folder has a space in its path, which breaks some build tools |
+| 4 | How should the UI be styled? | Tailwind CSS with our own small components, and no component library at first | It is quick to change while the design is still moving |
+| 5 | Are the dependencies below approved? | Yes | Each one is listed with its use |
+| 6 | May the checks run real turns on your Claude and ChatGPT plans? | Yes, with the smallest models | Most tests use recordings and cost nothing. The final checks need real agents |
+
+## What to build
+
+```mermaid
+flowchart TB
+    UI["app: React UI in Tauri"]
+    CLI["sente command line"]
+    D["daemon"]
+    DB[("SQLite: sessions and numbered events")]
+    C1["claude"]
+    C2["codex app-server"]
+    UI -->|"daemon protocol, user-only socket"| D
+    CLI -->|"daemon protocol, user-only socket"| D
+    D --> DB
+    D -->|"Claude adapter"| C1
+    D -->|"Codex adapter"| C2
+    classDef box fill:#dbeafe,stroke:#1e3a8a,color:#000
+    classDef store fill:#fef3c7,stroke:#92400e,color:#000
+    class UI,CLI,D,C1,C2 box
+    class DB store
+```
+
+- `crates/core`: add the daemon protocol types. Rename the `Protocol` trait to `Adapter`, because "protocol" now means the daemon's.
+- `crates/daemon`: a library with sessions, storage, worktrees and the socket.
+- `crates/cli`: still the `sente` program. `sente daemon run` is the daemon, so the app ships one program and the versions always match.
+- `app`: a thin Tauri shell and the React UI.
+
+### Dependencies
+
+| Package | Use |
+|---|---|
+| `rusqlite` 0.44, with SQLite built in except on Windows | Storage |
+| `ts-rs` 12 | Generates the TypeScript types from the Rust ones, so they cannot drift apart |
+| `tauri` 2, `tauri-build` 2, `@tauri-apps/api`, `@tauri-apps/cli` | App shell. Version 3 is still an alpha |
+| `react` 19, `react-dom`, `typescript`, `vite`, `@vitejs/plugin-react` | UI |
+| `react-markdown` | Agent replies. It shows any HTML in a reply as plain text |
+| `tailwindcss` 4, `@tailwindcss/vite` | Styling |
+| `vitest`, `@biomejs/biome` | UI tests, and linting and formatting |
+
+Use `pnpm`, which is already installed. Ask before adding anything else.
+
+## What was tested for this plan
+
+Checked on 2026-12-22, with no model calls.
+
+| Question | Result |
+|---|---|
+| Can an app opened from Finder find the agents? | Not with the default `PATH`. Asking the user's login shell finds both |
+| Does a detached process survive the app quitting? | Yes, in one test. herdr-core's authors report that macOS can end such processes, and use `launchd` to avoid it |
+| Can we tell whether Codex already trusts a folder? | Yes, with `config/read` |
+| Can we trust a folder for one session only? | Yes, through `config` in `thread/start`. The user's settings file did not change |
+| Does Codex keep an "untrusted" mark when we send nothing? | Yes |
+| Can we see a broad rule such as allowing all of `Bash` in Claude? | Yes, with the `get_settings` request |
+| Can the Windows check cover the Tauri app from this Mac? | Not without installing `llvm-rc`. Leave `app` out of it until there is CI. It still covers the other crates |
+| Does SQLite pass the Windows check from this Mac? | Only if it is not built in for Windows. Use the `bundled` feature on other systems only, and settle Windows in Phase 5 |
+
+## How it works
+
+### Daemon protocol
+
+One JSON message per line, over a Unix socket that only the user can open. Clients send requests and get replies. The daemon also sends events that nobody asked for.
+
+- **First message:** `hello`, with the version, the client's name, and whether it acts for a person or for automation. Every prompt and answer is stored with that sender.
+- **Overview:** a client subscribes once and gets every session, then each change.
+- **One session:** a client opens it with the number of the last event it has, and gets everything after that.
+- **Approvals:** clients see each option's label and send back which one was chosen. The daemon sends the agent its own answer, unchanged. The first valid answer wins, and the others are told it is resolved.
+- **Hosts:** every session and path carries a host, which is always `local` for now.
+
+### Storage
+
+- One SQLite file and the socket live in `~/Library/Application Support/Sente/`, readable only by the user.
+- **Events are numbered per session.** Pieces of streaming text are sent live but not stored, because the finished text replaces them. A client that connects in the middle of a reply gets the text so far, then the rest.
+- The agent's original message is stored with each event. Remove account details first, with the code the recorder already uses, because the setup messages contain the user's email.
+
+### Session states
+
+| State | Meaning |
+|---|---|
+| Starting | The agent is not ready yet |
+| Working | A turn is running |
+| Needs you | An approval or question is waiting |
+| Idle | Ready for a prompt. The process may be stopped to save memory |
+| Usage limit | The plan has no usage left, with the reset time if we know it |
+| Interrupted | The turn was cut off by the user, a crash or a restart |
+| Failed | The agent stopped with an error |
+
+A question can stay open after Codex ends its turn, so "needs you" depends on open requests and not on a running turn.
+
+### Starting, stopping and crashing
+
+- **Starting:** any client that finds no daemon starts one, detached from itself. A lock file allows only one. It reads the environment once from the user's login shell, with a time limit, and `environment.rs` cleans it for each agent as before.
+- **Ending:** the daemon exits by itself when no client is connected and no agent process is running.
+- **Updating:** if the app is newer than the running daemon, replace the daemon only when no turn is running. Otherwise ask.
+- **After a crash:** a Claude that lost its daemon may still be running and writing to its session. In Phase 0 it did not exit when its input closed during a turn. The daemon therefore stores each agent's process ID and start time. On the next start it stops any that are left, marks those sessions as interrupted, and offers to resume them. It never resumes one before its old process is gone.
+
+### Trust and permissions
+
+- **Folder trust:** follows decision 1. If the user marked a folder as untrusted in Codex, Sente leaves that alone and says so.
+- **"Allow and remember":** the label says whether it lasts for the session or permanently. Claude's suggestions name where the rule is saved. For Codex, test which of its options are permanent.
+- **Broad rules:** if Claude's settings allow all of `Bash`, show a notice in the session that Manual mode will not ask about commands.
+
+## Steps
+
+Run `cargo test`, `cargo clippy` and the Windows check (without `app`) after each step, and the UI tests from step 8 on.
+
+**Part A: the daemon, without a UI**
+
+1. **Types.** Rename the adapter trait. Define the daemon protocol and generate the TypeScript types.
+2. **Storage.** Sessions, numbered events, trusted folders and database upgrades.
+3. **Sessions.** One task per session owns its agent. Test with a stand-in agent that replays the Phase 0 recordings, so this costs no plan usage.
+4. **Starting, stopping and crashing,** as described above. Kill the daemon at bad moments in the tests.
+5. **Folders and worktrees.** Trust, creating and removing worktrees. If another session is active in the folder, default to a new worktree. Never remove one with uncommitted changes without asking.
+6. **Command line.** `sente ls`, and `sente chat` through the daemon.
+
+**Stop and show the user:** two terminals connected to the same session, before building any UI.
+
+**Part B: the app**
+
+7. **Sketch.** A clickable mock-up of the overview and the chat. **Stop until the user is happy with it.**
+8. **Shell and overview.** Every session across all repositories, those that need the user first, with the plan usage left.
+9. **Chat.** Streaming text, tool calls, approvals, questions, stop and resume.
+10. **New session.** Pick a repository, agent, mode and model, and the current folder or a new worktree. Ask about trust here.
+11. **Close and quit.** Closing the window changes nothing for the agents. Quitting asks whether to keep running agents or stop them.
+12. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
+
+## Checks
+
+For each one, first show that the check can fail. In Phase 0, two checks passed at first without testing anything.
+
+1. Four sessions run at once: both agents, in two repositories, with two sessions in the same one.
+2. Quit the app during a turn and keep the agents running. After reopening, nothing is missing.
+3. A window that connects in the middle of a reply ends up with exactly the same text as one that was there from the start.
+4. Kill the daemon during a turn, for each agent. No agent process is left, the session shows as interrupted, and it remembers the conversation after resuming.
+5. Two clients answer the same approval. One wins and the other is told.
+6. A pending approval is still there after the app restarts.
+7. The app finds both agents when opened from Finder.
+8. Using a trusted folder leaves `~/.codex/config.toml` unchanged, and an untrusted folder stays untrusted.
+9. A second session in a busy folder defaults to a new worktree. Removing a worktree with uncommitted changes asks first.
+10. An idle agent's process stops, and the next prompt carries on the conversation. One with a dev server running is left alone.
+11. A chat with 300 messages streams at 60 frames a second in the real app.
+12. Another user on the Mac cannot open the socket or the database.
+
+## Not in Phase 1
+
+- Terminals, and moving a chat to one (Phase 2).
+- Diffs, commits, pull requests and notifications (Phase 3). In a Codex worktree session, the user approves commits in the chat until then.
+- Sharing one Codex process between sessions. One process each is simpler, and a crash affects only one session.
+- Copying ignored files such as `.env` or `node_modules` into a new worktree. Expect this to be the first thing you miss. Decide how it should work after using worktrees for a while.
+- A Windows daemon. Keep the socket code in one place, so a named pipe can replace it in Phase 5.
+
+## Risks
+
+| Risk | What to do |
+|---|---|
+| macOS ends the daemon when the app quits | Test with the real app in step 11. If it happens, start the daemon through `launchd`, as herdr-core does |
+| The user's shell setup is slow or prints extra text | Use a time limit and markers around the output. If it fails, say so instead of guessing |
+| A new Claude Code or Codex version changes its messages | Store the version with each session, and run `sente probe` after each update |
+| The usage limit state is wrong | Phase 0 never reached a limit, so the messages are untested. Show the agent's own error text |
+
+## Done when
+
+Every check passes on Mac, the user has used the app for real work in at least two repositories, and the design doc records the results. Then stop. Phase 2 needs its own plan and the user's go-ahead.
