@@ -36,6 +36,11 @@ export function isRunning({ state }: SessionInfo): boolean {
   return state.type === "starting" || state.type === "working";
 }
 
+/** Whether something would be cut off if this session's agent stopped now. */
+export function isAtWork(session: SessionInfo): boolean {
+  return isRunning(session) || session.state.type === "needs_you" || session.background.length > 0;
+}
+
 /** Problems first, then what is running, new replies, and the rest. */
 export function inOrder(
   sessions: readonly SessionInfo[],

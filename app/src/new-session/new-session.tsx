@@ -1,12 +1,4 @@
-import {
-  type FormEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../button";
 import type {
   Agent,
@@ -19,6 +11,7 @@ import type {
   SessionInfo,
 } from "../daemon/api";
 import { messageOf } from "../daemon/connection";
+import { Dialog } from "../dialog";
 import { agentName, folderName, modeName } from "../sessions";
 import {
   type Choices,
@@ -53,7 +46,6 @@ interface Props {
 
 export function NewSession({ sessions, models, open, request, onStarted, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
   // Fixed while the dialog is open, so that nothing in it moves when a session changes.
   const [recent] = useState(() => recentProjects(sessions, open));
   const [isBrowsing, setBrowsing] = useState(recent.length === 0);
@@ -62,13 +54,6 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
   const [isStarting, setStarting] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const { folder, problem } = useFolder(place, request);
-
-  useLayoutEffect(() => {
-    if (dialog.current && !dialog.current.open) {
-      dialog.current.showModal();
-      dialog.current.querySelector<HTMLElement>("input:checked, input:not([type])")?.focus();
-    }
-  }, []);
 
   function change(change: Partial<Choices>) {
     setChoices({ ...choices, ...change });
@@ -80,8 +65,7 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
     setRefusal(null);
   }
 
-  async function start(event: FormEvent) {
-    event.preventDefault();
+  async function start() {
     if (!folder || isStarting) {
       return;
     }
@@ -104,97 +88,94 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
   }
 
   return (
-    <dialog
+    <Dialog
       ref={dialog}
-      aria-labelledby={heading}
-      onCancel={(event) => isStarting && event.preventDefault()}
+      title="New session"
+      size="h-[min(680px,calc(100dvh-32px))] w-[min(780px,calc(100vw-32px))]"
+      firstFocus="input:checked, input:not([type])"
+      isLocked={isStarting}
+      onSubmit={start}
       onClose={onClose}
-      className="m-auto h-[min(680px,calc(100dvh-32px))] max-h-none w-[min(780px,calc(100vw-32px))] max-w-none overflow-clip rounded-2xl border border-line bg-ground text-ink shadow-xl backdrop:bg-black/40"
     >
-      <form onSubmit={start} className="flex h-full flex-col">
-        <h1 id={heading} className="flex-none px-6 pt-5 pb-3 font-semibold text-lg">
-          New session
-        </h1>
-        <div className="grid min-h-0 flex-1 grid-cols-2 gap-x-7 px-6">
-          <div className="-mx-1 flex min-h-0 flex-col gap-5 overflow-y-auto px-1 py-1">
-            <Group name={isBrowsing ? "Folder" : "Repository"} isTall>
-              {isBrowsing ? (
-                <FolderPicker host={LOCAL_HOST} request={request} onChoose={choose} />
-              ) : (
-                <div className="-mx-1 min-h-0 flex-1 space-y-1.5 overflow-y-auto p-1">
-                  {recent.map((project) => (
-                    <Option
-                      key={`${project.host} ${project.path}`}
-                      group="project"
-                      name={folderName(project.path)}
-                      hint={project.path}
-                      isChosen={project === place}
-                      onChoose={() => choose(project)}
-                    />
-                  ))}
-                </div>
-              )}
-              {recent.length > 0 && (
-                <Button
-                  look="quiet"
-                  onClick={() => {
-                    choose(isBrowsing ? (recent[0] ?? null) : null);
-                    setBrowsing(!isBrowsing);
-                  }}
-                >
-                  {isBrowsing ? "Choose a recent repository" : "Choose another folder"}
-                </Button>
-              )}
-            </Group>
-            <Workspace choices={choices} folder={folder} onChange={change} />
-          </div>
-          <div className="-mx-1 flex min-h-0 flex-col gap-5 overflow-y-auto px-1 py-1">
-            <Group name="Agent">
-              <div className="grid grid-cols-2 gap-1.5">
-                {AGENTS.map((agent) => (
+      <div className="grid min-h-0 flex-1 grid-cols-2 gap-x-7 px-6">
+        <div className="-mx-1 flex min-h-0 flex-col gap-5 overflow-y-auto px-1 py-1">
+          <Group name={isBrowsing ? "Folder" : "Repository"} isTall>
+            {isBrowsing ? (
+              <FolderPicker host={LOCAL_HOST} request={request} onChoose={choose} />
+            ) : (
+              <div className="-mx-1 min-h-0 flex-1 space-y-1.5 overflow-y-auto p-1">
+                {recent.map((project) => (
                   <Option
-                    key={agent}
-                    group="agent"
-                    name={agentName(agent)}
-                    isChosen={agent === choices.agent}
-                    onChoose={() => change({ agent, model: lastModel(sessions, agent) })}
+                    key={`${project.host} ${project.path}`}
+                    group="project"
+                    name={folderName(project.path)}
+                    hint={project.path}
+                    isChosen={project === place}
+                    onChoose={() => choose(project)}
                   />
                 ))}
               </div>
-            </Group>
-            <ModelChoice choices={choices} models={models} onChange={change} />
-            <Group name="Mode">
-              {MODES.map(({ mode, about }) => (
+            )}
+            {recent.length > 0 && (
+              <Button
+                look="quiet"
+                onClick={() => {
+                  choose(isBrowsing ? (recent[0] ?? null) : null);
+                  setBrowsing(!isBrowsing);
+                }}
+              >
+                {isBrowsing ? "Choose a recent repository" : "Choose another folder"}
+              </Button>
+            )}
+          </Group>
+          <Workspace choices={choices} folder={folder} onChange={change} />
+        </div>
+        <div className="-mx-1 flex min-h-0 flex-col gap-5 overflow-y-auto px-1 py-1">
+          <Group name="Agent">
+            <div className="grid grid-cols-2 gap-1.5">
+              {AGENTS.map((agent) => (
                 <Option
-                  key={mode}
-                  group="mode"
-                  name={modeName(mode)}
-                  about={about}
-                  isChosen={mode === choices.mode}
-                  onChoose={() => change({ mode })}
+                  key={agent}
+                  group="agent"
+                  name={agentName(agent)}
+                  isChosen={agent === choices.agent}
+                  onChoose={() => change({ agent, model: lastModel(sessions, agent) })}
                 />
               ))}
-            </Group>
-          </div>
+            </div>
+          </Group>
+          <ModelChoice choices={choices} models={models} onChange={change} />
+          <Group name="Mode">
+            {MODES.map(({ mode, about }) => (
+              <Option
+                key={mode}
+                group="mode"
+                name={modeName(mode)}
+                about={about}
+                isChosen={mode === choices.mode}
+                onChoose={() => change({ mode })}
+              />
+            ))}
+          </Group>
         </div>
-        <div className="mt-4 flex h-[84px] flex-none items-center gap-4 border-line border-t bg-card px-6">
-          <div role="status" className="line-clamp-3 min-w-0 flex-1 wrap-anywhere text-[13px]">
-            <About
-              folder={folder}
-              problem={refusal ?? problem}
-              hasPlace={place !== null}
-              inWorktree={folder !== null && usesWorktree(choices, folder)}
-            />
-          </div>
-          <Button isOff={isStarting} onClick={() => dialog.current?.close()}>
-            Cancel
-          </Button>
-          <Button look="main" type="submit" isOff={!folder || isStarting}>
-            {isStarting ? "Starting…" : folder?.trusted === false ? "Trust and start" : "Start"}
-          </Button>
+      </div>
+      <div className="mt-4 flex h-[84px] flex-none items-center gap-4 border-line border-t bg-card px-6">
+        <div role="status" className="line-clamp-3 min-w-0 flex-1 wrap-anywhere text-[13px]">
+          <About
+            folder={folder}
+            problem={refusal ?? problem}
+            hasPlace={place !== null}
+            inWorktree={folder !== null && usesWorktree(choices, folder)}
+          />
         </div>
-      </form>
-    </dialog>
+        <Button isOff={isStarting} onClick={() => dialog.current?.close()}>
+          Cancel
+        </Button>
+        <Button look="main" type="submit" isOff={!folder || isStarting}>
+          {isStarting ? "Starting…" : folder?.trusted === false ? "Trust and start" : "Start"}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 

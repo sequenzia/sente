@@ -77,6 +77,7 @@ export class Daemon {
   #nextId = 1;
   #nextFrame: (run: () => void) => void;
   #isWaitingForFrame = false;
+  #isEnding = false;
 
   constructor(
     shell: Shell,
@@ -162,6 +163,13 @@ export class Daemon {
     });
   }
 
+  /** Stops every agent and the daemon. This connection is of no use after that. */
+  async end(): Promise<void> {
+    this.#isEnding = true;
+    // The daemon can be gone before its answer arrives, which means the same.
+    await this.request({ type: "shutdown", data: { force: true } }).catch(() => {});
+  }
+
   #receive(message: DaemonMessage): void {
     switch (message.type) {
       case "reply": {
@@ -215,6 +223,10 @@ export class Daemon {
     this.#waiting.clear();
     for (const { reject } of waiting) {
       reject(new Error(message));
+    }
+    // Connecting again would start a new daemon.
+    if (this.#isEnding) {
+      return;
     }
     if (lasted >= SHORTEST_CONNECTION) {
       void this.connect();

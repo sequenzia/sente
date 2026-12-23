@@ -226,3 +226,14 @@ test("the models of one agent do not replace those of another", async () => {
   shell.tell({ type: "message", data: { type: "models", data: changed } });
   expect(daemon.snapshot().models).toEqual([codex, changed]);
 });
+
+test("ending the daemon on purpose does not start a new one", async () => {
+  await connected();
+  vi.setSystemTime(Date.now() + 60_000);
+  const ending = daemon.end();
+  expect(shell.sent.at(-1)?.request).toEqual({ type: "shutdown", data: { force: true } });
+  // It can be gone before its answer arrives.
+  shell.tell({ type: "closed" });
+  await ending;
+  expect(shell.connections).toHaveLength(1);
+});

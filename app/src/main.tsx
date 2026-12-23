@@ -14,6 +14,6 @@ if (!root) {
 }
 createRoot(root).render(
   <StrictMode>
-    <App daemon={daemon} />
+    <App daemon={daemon} shell={shell} />
   </StrictMode>,
 );

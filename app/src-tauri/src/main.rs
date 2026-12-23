@@ -2,6 +2,9 @@
 //! order, and does not look at them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
@@ -11,13 +14,17 @@ use sente_daemon::location::Location;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::plugin::TauriPlugin;
-use tauri::{Manager, State, Url, Wry};
+use tauri::{AppHandle, Manager, State, Url, WebviewWindow, Wry};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 /// Where messages from the UI go. Replacing it ends the previous connection.
 #[derive(Default)]
 struct Connection(Mutex<Option<mpsc::UnboundedSender<ClientMessage>>>);
+
+/// Where the UI hears that the user wants to quit.
+#[derive(Default)]
+struct QuitListener(Mutex<Option<Channel<()>>>);
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -47,6 +54,26 @@ fn send(message: ClientMessage, connection: State<'_, Connection>) -> Result<(),
         .as_ref()
         .and_then(|requests| requests.send(message).ok())
         .ok_or_else(|| "The daemon has ended.".to_owned())
+}
+
+/// From now on, the UI decides whether to ask something before the app quits.
+#[tauri::command]
+fn listen_for_quit(asked: Channel<()>, listener: State<'_, QuitListener>) {
+    *listener.0.lock().unwrap() = Some(asked);
+}
+
+#[tauri::command]
+fn show_window(window: WebviewWindow) -> Result<(), String> {
+    window
+        .unminimize()
+        .and_then(|()| window.set_focus())
+        .map_err(|error| error.to_string())
+}
+
+/// Leaves the daemon and its agents alone.
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
 }
 
 async fn open() -> Result<Client> {
@@ -123,10 +150,20 @@ async fn open_in_browser(url: Url) {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(links())
         .manage(Connection::default())
-        .invoke_handler(tauri::generate_handler![connect, send])
+        .manage(QuitListener::default())
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            send,
+            listen_for_quit,
+            show_window,
+            quit
+        ]);
+    #[cfg(target_os = "macos")]
+    let builder = mac::set_up(builder);
+    builder
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

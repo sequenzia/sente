@@ -7,8 +7,10 @@ import type { Daemon, Status } from "./daemon/connection";
 import { NewSession } from "./new-session/new-session";
 import { Overview } from "./overview/overview";
 import { PlanUsage } from "./plan-usage";
+import { Quit } from "./quit/quit";
+import type { Quitting } from "./quit/quitting";
 
-export function App({ daemon }: { daemon: Daemon }) {
+export function App({ daemon, shell }: { daemon: Daemon; shell: Quitting }) {
   const { status, sessions, usage, models, chat, unread } = useSyncExternalStore(
     daemon.subscribe,
     daemon.snapshot,
@@ -56,6 +58,7 @@ export function App({ daemon }: { daemon: Daemon }) {
           onClose={() => setNew(false)}
         />
       )}
+      <Quit daemon={daemon} shell={shell} sessions={sessions} />
     </div>
   );
 }

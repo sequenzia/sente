@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has the overview, the chat and a dialog for new sessions so far. Closing and quitting comes next.
+**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has everything planned: the overview, the chat, new sessions, and closing and quitting. The final checks come next.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan, the current step.
@@ -57,13 +57,13 @@ Daemon (Rust): owns agent processes, sessions, numbered event log, files, Git
         '-- terminals        -> herdr-core, or portable-pty as the fallback
 ```
 
-Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app/src` is the UI and `app/src-tauri` the window around it, which only passes messages between the UI and the daemon.
+Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app/src` is the UI and `app/src-tauri` the window around it, which passes messages between the UI and the daemon and has the Mac menu.
 
 In the daemon, one task per session (`session.rs`) owns the agent, its open approvals and the clients that show it, so requests never race. `hub.rs` holds what sessions share.
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
-In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows, and `new-session/choices.ts` decides what a new session starts with. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome.
+In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows, and `new-session/choices.ts` decides what a new session starts with. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome. A dialog that Chrome drew correctly was 2 pixels high there.
 
 Raise `PROTOCOL_VERSION` when an older client or daemon could not understand a change. New fields in stored types need `#[serde(default)]`, unless they are an `Option`.
 
@@ -73,6 +73,7 @@ Rules that shape most changes:
 - **Adapters declare capabilities.** The UI reads those flags, never the agent's name. Pass each agent's own approval options through unchanged, and keep the original message with every event.
 - **Nothing moves under the pointer.** Someone who is answering requests must never hit the next one by accident. An answered card keeps its place and size until the pointer and the focus have left the cards.
 - **Never imitate a permission mode** by auto-answering approvals. Use each agent's own controls.
+- **Agents outlive the app.** Closing the window hides the app, and quitting asks only if an agent is at work. The daemon ends by itself 10 seconds after the last client and agent are gone.
 - **Chat and terminal are different interfaces.** Chat produces events and terminals produce bytes. A chat can move to the terminal, but not back.
 - **Only one process writes to a session at a time.**
 - **For orchestrated workers, Sente does the Git writes,** because the Codex sandbox blocks commits in worktrees. It never pushes to the default branch, force-pushes or merges.

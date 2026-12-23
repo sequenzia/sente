@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 to 10 are built](#part-b-progress). Step 11 is next.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 to 11 are built](#part-b-progress). Step 12 is next.
 
 ## Start here
 
@@ -243,6 +243,29 @@ Thirty faults were added on purpose, one at a time. One went unnoticed at first,
 - The dialog does not offer the reasoning effort. The protocol has it.
 - `Desktop`, `Documents` and `Downloads` are never marked as repositories in the folder list, because looking inside makes macOS ask for permission.
 
+**Step 11, close and quit:** built on 2026-12-23. Closing the window hides the app, as ⌘H does, so the Dock or ⌘Tab brings it back with everything still in place. "Quit Sente" (⌘Q) asks what to do if an agent is working, needs the user, or left a command running. The choices are to keep the agents running, to stop them, or to cancel. If nothing is at work, or without a connection to the daemon, it quits at once.
+
+"Quit" in the Dock and logging out do not ask, and the agents keep running. The window library offers no way to ask there without another dependency. It is also the way out if the page ever hangs. On Windows, closing the window will end the app and leave the agents running.
+
+These ran in a copy of the real app with a stand-in agent. The copy used the real menu item through a remote control, because the terminal may not send clicks:
+
+| Tested | Result |
+|---|---|
+| Close the window while an agent works | The app is hidden, and the agent and the page carry on |
+| Quit and keep the agents running, during a reply | The daemon and the agent carry on, for longer than the 10 seconds after which an unused daemon ends. After reopening, the whole reply is there |
+| Quit as from the Dock, during a reply | The same |
+| Quit and stop the agents | The agent and the daemon end, and no new daemon starts |
+| Quit with nothing at work | Ends at once, without a question |
+| The same test on a build without the new menu and the hiding | It fails, as it should |
+
+Eleven faults were added to the page on purpose, one at a time, and a test noticed each one.
+
+**What we learned:** in WebKit, the question was only 2 pixels high at first, although Chrome drew it correctly. A form with a height of 100% is flat there if its dialog has no height of its own.
+
+**Not tested:** closing the window in full screen, and coming back with a click in the Dock.
+
+**Known limit:** a message that was typed but not sent is lost when quitting.
+
 ## Checks
 
 For each one, first show that the check can fail. In Phase 0, two checks passed at first without testing anything.
@@ -272,7 +295,7 @@ For each one, first show that the check can fail. In Phase 0, two checks passed 
 
 | Risk | What to do |
 |---|---|
-| macOS ends the daemon when the app quits | Test with the real app in step 11. If it happens, start the daemon through `launchd`, as herdr-core does |
+| macOS ends the daemon when the app quits | It did not happen in step 11. If it ever does, start the daemon through `launchd`, as herdr-core does |
 | The user's shell setup is slow or prints extra text | Use a time limit and markers around the output. If it fails, say so instead of guessing |
 | A new Claude Code or Codex version changes its messages | Store the version with each session, and run `sente probe` after each update |
 | The usage limit state is wrong | Phase 0 never reached a limit, so the messages are untested. Show the agent's own error text |
