@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. [Part B is built](#part-b-progress) too, and all twelve [final checks](#final-checks) pass. Phase 1 is done once the user has used the app for real work in at least two repositories.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. [Part B is built](#part-b-progress) too, and all twelve [final checks](#final-checks) pass. **Phase 1 is done:** the user confirmed on 2026-12-23 that they have used the app for real work in at least two repositories.
 
 ## Start here
 
