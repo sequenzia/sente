@@ -7,13 +7,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use sente_core::adapter::StartOptions;
 use sente_core::api::{
-    AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, Reply, Sender, SessionEvent,
-    SessionState, StopReason,
+    AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, OpenRequest, Reply, Sender,
+    SessionEvent, SessionState, StopReason,
 };
 use sente_core::environment::Login;
-use sente_core::event::{
-    Approval, Event, EventKind, PlanUsage, Question, QuestionAnswer, ToolOutcome, TurnOutcome,
-};
+use sente_core::event::{Event, EventKind, PlanUsage, QuestionAnswer, ToolOutcome, TurnOutcome};
 use sente_core::process::{StopTimeouts, stop_leftovers};
 use sente_core::session::Session as Agent;
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +24,8 @@ use crate::server::{Answer, Client};
 use crate::storage::Record;
 
 const TITLE_LENGTH: usize = 80;
+
+const STOPPED: &str = "The turn was stopped";
 
 /// How long an interrupted turn may take to end before its agent is stopped.
 const INTERRUPT_LIMIT: Duration = Duration::from_secs(3);
@@ -64,20 +64,6 @@ pub enum Action {
     },
 }
 
-enum Pending {
-    Approval(Approval),
-    Questions(String, Vec<Question>),
-}
-
-impl Pending {
-    fn request(&self) -> &str {
-        match self {
-            Self::Approval(approval) => &approval.request,
-            Self::Questions(request, _) => request,
-        }
-    }
-}
-
 /// Where a session comes from when its task starts.
 pub enum Origin {
     New,
@@ -101,7 +87,6 @@ pub struct SessionTask {
     resting: SessionState,
     /// Sent as soon as the agent is ready.
     queued: Option<String>,
-    pending: Vec<Pending>,
     /// Replies and tool output that are still arriving, joined into one event each.
     unfinished: Vec<EventKind>,
     clients: Vec<Client>,
@@ -121,7 +106,6 @@ impl SessionTask {
             starting: false,
             turn_running: false,
             queued: None,
-            pending: Vec::new(),
             unfinished: Vec::new(),
             clients: Vec::new(),
             usage: None,
@@ -291,16 +275,16 @@ impl SessionTask {
             _ => self.queued = Some(text.clone()),
         }
         if self.record.info.title.is_none() {
-            let line = text.trim().lines().next().unwrap_or_default();
-            self.record.info.title = Some(line.chars().take(TITLE_LENGTH).collect());
+            self.record.info.title = Some(title(&text));
         }
+        self.record.info.detail = None;
         self.log(Entry::Prompt { text, from }, None)?;
         Ok(())
     }
 
     fn interrupt(&mut self, from: Sender) -> Result<(), ApiError> {
         if self.queued.take().is_some() {
-            self.resting = SessionState::Interrupted;
+            self.interrupted(STOPPED);
         } else if self.turn_running
             && let Some(agent) = &mut self.agent
         {
@@ -314,7 +298,7 @@ impl SessionTask {
 
     fn choose(&mut self, request: &str, option: usize, from: Sender) -> Result<(), ApiError> {
         let position = self.pending_position(request)?;
-        let Pending::Approval(approval) = &self.pending[position] else {
+        let OpenRequest::Approval(approval) = &self.record.info.waiting[position] else {
             return Err(ApiError::new(ErrorCode::Failed, "This is not an approval."));
         };
         let option = approval
@@ -324,7 +308,7 @@ impl SessionTask {
         let label = option.label.clone();
         let agent = self.agent.as_mut().context("the agent is not running")?;
         agent.answer_approval(request, option.answer.clone())?;
-        self.pending.remove(position);
+        self.record.info.waiting.remove(position);
         let request = request.to_owned();
         let entry = Entry::OptionChosen {
             request,
@@ -342,7 +326,7 @@ impl SessionTask {
         from: Sender,
     ) -> Result<(), ApiError> {
         let position = self.pending_position(request)?;
-        let Pending::Questions(_, questions) = &self.pending[position] else {
+        let OpenRequest::Questions { questions, .. } = &self.record.info.waiting[position] else {
             return Err(ApiError::new(ErrorCode::Failed, "This is not a question."));
         };
         let is_secret = |answer: &QuestionAnswer| {
@@ -357,7 +341,7 @@ impl SessionTask {
             .collect();
         let agent = self.agent.as_mut().context("the agent is not running")?;
         agent.answer_questions(request, answers)?;
-        self.pending.remove(position);
+        self.record.info.waiting.remove(position);
         let request = request.to_owned();
         let entry = Entry::QuestionsAnswered {
             request,
@@ -369,9 +353,11 @@ impl SessionTask {
     }
 
     fn pending_position(&self, request: &str) -> Result<usize, ApiError> {
-        self.pending
+        self.record
+            .info
+            .waiting
             .iter()
-            .position(|pending| pending.request() == request)
+            .position(|open| open.request() == request)
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::AlreadyResolved,
@@ -457,6 +443,10 @@ impl SessionTask {
                     self.resting = SessionState::Idle;
                 }
             }
+            // Without anything to describe, the summary is only the tool's name again.
+            EventKind::ToolStarted { name, summary, .. } if name != summary => {
+                self.record.info.detail = summary.lines().next().map(str::to_owned);
+            }
             EventKind::TurnStarted => {
                 self.turn_running = true;
                 // Before its first turn, a conversation is not saved and cannot be resumed.
@@ -464,13 +454,18 @@ impl SessionTask {
             }
             EventKind::TurnEnded(outcome) => self.turn_ended(outcome)?,
             EventKind::ApprovalRequested(approval) => {
-                self.pending.push(Pending::Approval(approval));
+                self.record
+                    .info
+                    .waiting
+                    .push(OpenRequest::Approval(approval));
             }
             EventKind::QuestionsAsked { request, questions } => {
-                self.pending.push(Pending::Questions(request, questions));
+                let open = OpenRequest::Questions { request, questions };
+                self.record.info.waiting.push(open);
             }
             EventKind::RequestResolved { request } => {
-                self.pending.retain(|pending| pending.request() != request);
+                let waiting = &mut self.record.info.waiting;
+                waiting.retain(|open| open.request() != request);
             }
             EventKind::PlanUsage(usage) => {
                 self.hub.plan_usage(AgentUsage {
@@ -488,7 +483,7 @@ impl SessionTask {
                     message: message.clone(),
                 })
                 .await?;
-                self.resting = SessionState::Failed { message };
+                self.failed(message);
             }
             _ => {}
         }
@@ -497,6 +492,11 @@ impl SessionTask {
 
     fn turn_ended(&mut self, outcome: TurnOutcome) -> Result<()> {
         self.turn_running = false;
+        self.record.info.detail = match &outcome {
+            TurnOutcome::Interrupted => Some(STOPPED.to_owned()),
+            TurnOutcome::StoppedByAgent { reason } => Some(reason.clone()),
+            TurnOutcome::Completed | TurnOutcome::Failed { .. } => None,
+        };
         let exhausted = self.usage.as_ref().filter(|usage| usage.exhausted);
         self.resting = match (&outcome, exhausted) {
             (TurnOutcome::Completed, _) => SessionState::Idle,
@@ -512,8 +512,8 @@ impl SessionTask {
         };
         // Whoever stopped the turn is not going to answer what it asked.
         if outcome == TurnOutcome::Interrupted {
-            for pending in std::mem::take(&mut self.pending) {
-                let request = pending.request().to_owned();
+            for open in std::mem::take(&mut self.record.info.waiting) {
+                let request = open.request().to_owned();
                 self.log(Entry::Agent(EventKind::RequestResolved { request }), None)?;
             }
         }
@@ -527,7 +527,7 @@ impl SessionTask {
         }
         let has_work = self.starting
             || self.turn_running
-            || !self.pending.is_empty()
+            || !self.record.info.waiting.is_empty()
             || !self.record.info.background.is_empty();
         if has_work {
             self.idle_since = Instant::now();
@@ -557,7 +557,7 @@ impl SessionTask {
         let report = agent.stop().await?;
         self.agent_stopped(reason)?;
         if was_busy {
-            self.resting = SessionState::Interrupted;
+            self.interrupted(STOPPED);
         }
         ensure!(
             report.remaining.is_empty(),
@@ -581,7 +581,7 @@ impl SessionTask {
             message: message.clone(),
         })?;
         if was_busy {
-            self.resting = SessionState::Failed { message };
+            self.failed(message);
         }
         Ok(())
     }
@@ -601,7 +601,7 @@ impl SessionTask {
         self.starting = false;
         self.turn_running = false;
         self.queued = None;
-        self.pending.clear();
+        self.record.info.waiting.clear();
         self.record.info.background.clear();
         self.record.processes.clear();
         self.log(Entry::AgentStopped(reason), None)
@@ -621,7 +621,17 @@ impl SessionTask {
         .ok();
         self.starting = false;
         self.turn_running = false;
+        self.failed(message);
+    }
+
+    fn interrupted(&mut self, why: &str) {
+        self.resting = SessionState::Interrupted;
+        self.record.info.detail = Some(why.to_owned());
+    }
+
+    fn failed(&mut self, message: String) {
         self.resting = SessionState::Failed { message };
+        self.record.info.detail = None;
     }
 
     fn add_unfinished(&mut self, piece: EventKind) {
@@ -705,7 +715,7 @@ impl SessionTask {
     /// Stores the session and tells everyone who is watching, if anything has changed.
     fn publish(&mut self) {
         self.record.info.agent_running = self.agent.is_some();
-        self.record.info.state = if !self.pending.is_empty() {
+        self.record.info.state = if !self.record.info.waiting.is_empty() {
             SessionState::NeedsYou
         } else if self.starting {
             SessionState::Starting
@@ -750,4 +760,30 @@ fn resets_at(usage: &PlanUsage) -> Option<i64> {
         .iter()
         .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))?
         .resets_at
+}
+
+/// The first line of a prompt, cut if it is long.
+fn title(prompt: &str) -> String {
+    let line = prompt.trim().lines().next().unwrap_or_default();
+    match line.char_indices().nth(TITLE_LENGTH) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_title_shows_that_it_was_cut() {
+        assert_eq!(title("  Count\nto twenty"), "Count");
+        let full = "é".repeat(TITLE_LENGTH);
+        assert_eq!(title(&full), full);
+        assert_eq!(title(&format!("{full}é")), format!("{full}…"));
+        assert_eq!(
+            title(&"four ".repeat(17)),
+            format!("{}four…", "four ".repeat(15))
+        );
+    }
 }

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. There is no UI yet.
+**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has the overview so far, and the chat comes next.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan, the current step.
@@ -28,11 +28,21 @@ cargo run -- ls                                 # also: open <id>, stop <id>, re
 cargo run -- daemon stop                        # do this after changing the daemon, or the old one keeps running
 ```
 
+In `app`, with `pnpm`:
+
+```sh
+pnpm install
+pnpm tauri dev                                  # the app, reloading as you edit
+pnpm tauri build                                # writes target/release/bundle/macos/Sente.app
+pnpm test                                       # also: pnpm check (Biome), pnpm fix, pnpm tsc
+cargo clippy -p sente-app                       # the other cargo commands leave the app out
+```
+
 `probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent.
 
 Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents.
 
-`cargo test` also writes `app/src/daemon/api.ts` from the Rust types in `crates/core/src/api.rs`. Commit both together.
+`cargo test` also writes `app/src/daemon/api.ts` from the Rust types in `crates/core/src/api.rs`. Commit both together. Don't run `pnpm tsc` at the same time, because the file is incomplete for a moment.
 
 ## Architecture
 
@@ -47,16 +57,21 @@ Daemon (Rust): owns agent processes, sessions, numbered event log, files, Git
         '-- terminals        -> herdr-core, or portable-pty as the fallback
 ```
 
-Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app` comes in Part B.
+Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app/src` is the UI and `app/src-tauri` the window around it, which only passes messages between the UI and the daemon.
 
 In the daemon, one task per session (`session.rs`) owns the agent, its open approvals and the clients that show it, so requests never race. `hub.rs` holds what sessions share.
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
+In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. Only `shell.ts` knows about Tauri. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome.
+
+Raise `PROTOCOL_VERSION` when an older client or daemon could not understand a change. New fields in stored types need `#[serde(default)]`, unless they are an `Option`.
+
 Rules that shape most changes:
 - **Every client uses the same protocol.** Nothing is possible only from the UI, and orchestration is a client of the daemon, not part of it.
 - **The UI never reads the disk.** Files, Git and agent logins stay on the daemon's machine. Every session and its paths belong to a host.
 - **Adapters declare capabilities.** The UI reads those flags, never the agent's name. Pass each agent's own approval options through unchanged, and keep the original message with every event.
+- **Nothing moves under the pointer.** Someone who is answering requests must never hit the next one by accident. An answered card keeps its place and size until the pointer and the focus have left the cards.
 - **Never imitate a permission mode** by auto-answering approvals. Use each agent's own controls.
 - **Chat and terminal are different interfaces.** Chat produces events and terminals produce bytes. A chat can move to the terminal, but not back.
 - **Only one process writes to a session at a time.**

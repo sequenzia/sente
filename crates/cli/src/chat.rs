@@ -460,6 +460,8 @@ mod tests {
             worktree: None,
             title: None,
             state: SessionState::Working,
+            detail: None,
+            waiting: Vec::new(),
             agent_running: true,
             background: Vec::new(),
             last_event: 0,

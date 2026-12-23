@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use sente_core::adapter::{Agent, Mode};
 use sente_core::api::{
-    ActsFor, ApiError, DaemonMessage, Entry, ErrorCode, FolderInfo, NewSession, Place, Reply,
-    Request, Sender, SessionEvent, SessionInfo, SessionState, StopReason, Workspace,
+    ActsFor, ApiError, DaemonMessage, Entry, ErrorCode, FolderInfo, NewSession, OpenRequest, Place,
+    Reply, Request, Sender, SessionEvent, SessionInfo, SessionState, StopReason, Workspace,
 };
-use sente_core::event::{Approval, ApprovalKind, EventKind, ToolOutcome, TurnOutcome};
+use sente_core::event::{
+    Approval, ApprovalKind, ApprovalOption, EventKind, ToolOutcome, TurnOutcome,
+};
 use sente_daemon::client::Client;
 use sente_daemon::location::Location;
 use tokio::time::{sleep, timeout};
@@ -510,6 +512,12 @@ async fn the_first_answer_to_an_approval_wins() {
             .await;
 
         let approval = second.approval().unwrap().clone();
+        // Clients that only watch the list see it too.
+        let watching = world.client("watching").await;
+        assert_eq!(
+            watching.sessions[&id].waiting,
+            [OpenRequest::Approval(approval.clone())]
+        );
         let choose = |kind| Request::ChooseOption {
             session: id.clone(),
             request: approval.request.clone(),
@@ -550,6 +558,11 @@ async fn the_first_answer_to_an_approval_wins() {
         let late = first.refused(choose(ApprovalKind::Deny)).await;
         assert_eq!(late, ErrorCode::AlreadyResolved);
         first
+            .until("no open approval", |viewer| {
+                viewer.sessions[&id].waiting.is_empty()
+            })
+            .await;
+        first
             .until_entry("the other answer", |entry| match entry {
                 Entry::OptionChosen { label, from, .. } => {
                     label == "Allow once" && from.client == "second"
@@ -570,7 +583,45 @@ async fn the_first_answer_to_an_approval_wins() {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .any(|entry| entry["direction"] == "to_agent" && entry["message"] == answer);
         assert!(recorded, "{answer}");
+
+        first
+            .until("the next approval", |viewer| {
+                !viewer.sessions[&id].waiting.is_empty()
+            })
+            .await;
+        let info = &first.sessions[&id];
+        assert_eq!(info.detail.as_deref(), Some("touch ../denied.txt"));
+        let OpenRequest::Approval(next) = info.waiting[0].clone() else {
+            panic!("not an approval");
+        };
+        let deny = |option: &ApprovalOption| option.kind == ApprovalKind::Deny;
+        let choice = Request::ChooseOption {
+            session: id.clone(),
+            request: next.request,
+            option: next.options.iter().position(deny).unwrap(),
+        };
+        first.ok(choice).await;
+        first.until_state(&id, SessionState::Idle).await;
+        assert_eq!(first.sessions[&id].detail, None);
     }
+}
+
+#[tokio::test]
+async fn a_turn_that_the_agent_gave_up_says_why() {
+    let world = World::new().await;
+    let folder = world.repository("blocked", &script(Agent::Codex, "blocked"));
+    let mut viewer = world.client("test").await;
+    let id = viewer.chat(Agent::Codex, &folder).await;
+    viewer
+        .until("the reason", |viewer| {
+            viewer
+                .sessions
+                .get(&id)
+                .and_then(|info| info.detail.as_ref())
+                .is_some_and(|detail| detail.contains("rejected too many approval requests"))
+        })
+        .await;
+    assert_eq!(viewer.sessions[&id].state, SessionState::Interrupted);
 }
 
 #[tokio::test]
@@ -583,14 +634,20 @@ async fn an_interrupted_turn_can_be_continued() {
         let is_tool = |entry: &Entry| matches!(entry, Entry::Agent(EventKind::ToolStarted { .. }));
         viewer.until_entry("a command", is_tool).await;
         assert_eq!(viewer.refused(prompt(&id)).await, ErrorCode::TurnRunning);
+        let detail = |viewer: &Viewer| viewer.sessions[&id].detail.clone().unwrap_or_default();
+        viewer
+            .until("the command in the list", |viewer| {
+                detail(viewer).starts_with("sleep 600")
+            })
+            .await;
 
         let session = id.clone();
         viewer.ok(Request::Interrupt { session }).await;
         viewer.until_state(&id, SessionState::Interrupted).await;
+        assert_eq!(detail(&viewer), "The turn was stopped");
         viewer.prompt(&id).await;
-        viewer
-            .until_entry("end", ended(TurnOutcome::Completed))
-            .await;
+        viewer.until_state(&id, SessionState::Idle).await;
+        assert_eq!(viewer.sessions[&id].detail, None);
         assert!(viewer.has_text("still here"));
         assert_eq!(lines(folder.join(".launches")).len(), 1);
     }
@@ -683,7 +740,13 @@ async fn killing_the_daemon_while_an_agent_starts_or_waits_leaves_nothing() {
 
     world.start_daemon().await;
     let mut viewer = world.client("test").await;
-    viewer.until_state(&waits, SessionState::Interrupted).await;
+    let info = &viewer.sessions[&waits];
+    assert_eq!(info.state, SessionState::Interrupted);
+    assert_eq!(
+        info.detail.as_deref(),
+        Some("The daemon ended unexpectedly")
+    );
+    assert!(info.waiting.is_empty());
     viewer
         .until("a stopped agent", |viewer| {
             viewer

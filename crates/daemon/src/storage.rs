@@ -213,7 +213,7 @@ fn create_private(path: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use sente_core::adapter::{Agent, Mode};
     use sente_core::api::{Sender, SessionState};
     use sente_core::event::{Capabilities, EventKind};
@@ -224,7 +224,7 @@ mod tests {
         Storage::prepare(Connection::open_in_memory().unwrap(), UPGRADES).unwrap()
     }
 
-    fn record() -> Record {
+    pub fn record() -> Record {
         Record {
             info: SessionInfo {
                 id: "s".to_owned(),
@@ -240,6 +240,8 @@ mod tests {
                 worktree: None,
                 title: None,
                 state: SessionState::Idle,
+                detail: None,
+                waiting: Vec::new(),
                 agent_running: false,
                 background: Vec::new(),
                 last_event: 0,
@@ -279,6 +281,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(Some(2), prompt("two")), (Some(3), prompt("three"))]
         );
+    }
+
+    #[test]
+    fn a_session_stored_by_the_first_version_can_still_be_read() {
+        let storage = storage();
+        let old = r#"{
+            "info": {
+                "id": "s", "agent": "codex", "capabilities": {"streams_tool_output": true},
+                "mode": "ask", "model": null, "effort": null,
+                "project": {"host": "local", "path": "/repo"},
+                "folder": {"host": "local", "path": "/repo"},
+                "worktree": null, "title": null, "state": {"type": "idle"},
+                "agent_running": false, "background": [], "last_event": 0,
+                "created_at": 1, "changed_at": 1
+            },
+            "root": "/repo", "native_id": null, "agent_version": null, "notice": null,
+            "processes": []
+        }"#;
+        let insert = "INSERT INTO sessions (id, record) VALUES ('s', ?1)";
+        storage.0.lock().unwrap().execute(insert, [old]).unwrap();
+        assert_eq!(storage.records().unwrap(), [record()]);
     }
 
     #[test]

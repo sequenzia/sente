@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::adapter::{Agent, Mode};
-use crate::event::{Capabilities, EventKind, PlanUsage, QuestionAnswer};
+use crate::event::{Approval, Capabilities, EventKind, PlanUsage, Question, QuestionAnswer};
 
 /// Raised when an older client or daemon could misunderstand a message.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The only host until agents can run on other machines.
 pub const LOCAL_HOST: &str = "local";
@@ -272,6 +272,11 @@ pub struct SessionInfo {
     /// The start of the first prompt.
     pub title: Option<String>,
     pub state: SessionState,
+    /// One line: the last thing the agent started in this turn, or why the turn was cut off.
+    pub detail: Option<String>,
+    /// What the agent needs an answer to, oldest first.
+    #[serde(default)]
+    pub waiting: Vec<OpenRequest>,
     /// False if the agent's process was stopped. The next prompt starts it again.
     pub agent_running: bool,
     /// Commands still running after the turn that started them.
@@ -280,6 +285,27 @@ pub struct SessionInfo {
     /// Unix time in milliseconds.
     pub created_at: i64,
     pub changed_at: i64,
+}
+
+/// An approval or question that nobody has answered yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum OpenRequest {
+    Approval(Approval),
+    Questions {
+        request: String,
+        questions: Vec<Question>,
+    },
+}
+
+impl OpenRequest {
+    pub fn request(&self) -> &str {
+        match self {
+            Self::Approval(approval) => &approval.request,
+            Self::Questions { request, .. } => request,
+        }
+    }
 }
 
 /// A worktree that Sente created for one session.
@@ -371,7 +397,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::event::{Approval, ApprovalKind, ApprovalOption};
+    use crate::event::{ApprovalKind, ApprovalOption};
 
     #[test]
     fn a_request_without_data_is_just_its_type() {

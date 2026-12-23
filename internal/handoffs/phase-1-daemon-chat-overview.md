@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. Part B is next, starting with the sketch in step 7.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 and 8 are built](#part-b-progress). Step 9 is next.
 
 ## Start here
 
@@ -57,6 +57,7 @@ flowchart TB
 | `ts-rs` 12 | Generates the TypeScript types from the Rust ones, so they cannot drift apart |
 | `tauri` 2, `tauri-build` 2, `@tauri-apps/api`, `@tauri-apps/cli` | App shell. Version 3 is still an alpha |
 | `react` 19, `react-dom`, `typescript`, `vite`, `@vitejs/plugin-react` | UI |
+| `@types/react`, `@types/react-dom` | Types for React. Approved on 2026-12-23 |
 | `react-markdown` | Agent replies. It shows any HTML in a reply as plain text |
 | `tailwindcss` 4, `@tailwindcss/vite` | Styling |
 | `vitest`, `@biomejs/biome` | UI tests, and linting and formatting |
@@ -174,6 +175,26 @@ Stand-in agents cover the rest in `crates/daemon/tests/daemon.rs`, including joi
 - A command that detaches itself from the agent, such as `nohup ... &`, usually keeps running when the agent is stopped. Sente does not list it.
 - A reply that was still arriving when the daemon crashed is lost from Sente's history. After any other kind of stop, the part that arrived is kept.
 - One prompt at a time. A prompt sent during a turn is refused, not queued.
+
+## Part B progress
+
+**Step 7, sketch:** the user approved the [clickable mock-up](https://claude.ai/artifact/8SVRDffAcoVWfRn1MsX3P8) (private) on 2026-12-23. It is the reference for the look of the app. Two rules came from trying it out:
+- An answered request keeps its place until the pointer leaves, so that a second click cannot answer the next one.
+- A session that finished while the user looked elsewhere says "New reply" until it is opened. This comes with the chat in step 9.
+
+**Step 8, shell and overview:** built on 2026-12-23. To support it, each session in the daemon's list now carries its open approvals and questions, and one line on what the agent is doing or why it was cut off. Tools and usage windows have plain names, such as "Command" and "5 hours". This is version 2 of the daemon protocol.
+
+| Tested | Result |
+|---|---|
+| App opened with only the default `PATH`, as from Finder | Its daemon found and ran both real agents |
+| A real Codex approval, answered with a click in the page | Codex ran the command, and `~/.codex/config.toml` did not change |
+| Daemon killed while the app was open | The app started a new one and connected again |
+| Upgrade from the Part A daemon | It is left alone while a turn runs, then replaced. The old sessions are still there |
+| `sente probe` | All nine checks pass for both agents |
+
+Twenty-one faults were added on purpose, one at a time. Two went unnoticed at first, so their tests were made stricter, and now a test notices each one.
+
+The page was clicked through in Chrome and drawn in WebKit, both connected to a real daemon. A picture of the app's own window then showed a layout fault that only WebKit has: it counts a `legend` twice when its `fieldset` is a flex item, which left an empty strip in question cards. The fix was measured in WebKit. Nobody has clicked inside the app's own window yet, because the terminal may record the screen but not send clicks.
 
 ## Checks
 

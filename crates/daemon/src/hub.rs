@@ -72,8 +72,10 @@ impl Hub {
             let was_busy = is_busy(info);
             let crashed = was_busy || info.agent_running || !record.processes.is_empty();
             info.agent_running = false;
+            info.waiting.clear();
             if was_busy {
                 info.state = SessionState::Interrupted;
+                info.detail = Some("The daemon ended unexpectedly".to_owned());
             }
             let origin = if crashed {
                 Origin::Crashed
@@ -266,6 +268,8 @@ impl Hub {
             worktree,
             title: None,
             state: SessionState::Starting,
+            detail: None,
+            waiting: Vec::new(),
             agent_running: false,
             background: Vec::new(),
             last_event: 0,
@@ -314,4 +318,35 @@ pub fn is_busy(info: &SessionInfo) -> bool {
         info.state,
         SessionState::Starting | SessionState::Working | SessionState::NeedsYou
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use sente_core::api::OpenRequest;
+
+    use super::*;
+    use crate::storage::tests::record;
+
+    #[tokio::test]
+    async fn after_a_crash_nothing_can_be_answered_from_the_start() {
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let location = Location::in_folder(&folder);
+        location.create().unwrap();
+        let mut record = record();
+        record.info.state = SessionState::NeedsYou;
+        record.info.waiting.push(OpenRequest::Questions {
+            request: "1".to_owned(),
+            questions: Vec::new(),
+        });
+        let storage = Storage::open(&location.database()).unwrap();
+        storage.save(&record).unwrap();
+        drop(storage);
+
+        // The session's own task has not run yet, and may take seconds to stop the old agent.
+        let hub = Hub::open(&location, Settings::default()).unwrap();
+        let info = hub.state.lock().unwrap().sessions["s"].info.clone();
+        assert!(info.waiting.is_empty());
+        assert_eq!(info.state, SessionState::Interrupted);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

@@ -375,9 +375,13 @@ impl Codex {
             raw,
             EventKind::ApprovalRequested(Approval {
                 request,
-                summary: match text(params, "/command") {
-                    "" => method.split('/').nth(1).unwrap_or(method).to_owned(),
-                    command => command.to_owned(),
+                summary: match (text(params, "/command"), method) {
+                    ("", "item/permissions/requestApproval") => "Get more permissions".to_owned(),
+                    ("", _) => match self.open_tools.get(text(params, "/itemId")) {
+                        Some((_, files)) => files.clone(),
+                        None => "Change files".to_owned(),
+                    },
+                    (command, _) => without_shell(command).to_owned(),
                 },
                 reason: params["reason"].as_str().map(str::to_owned),
                 options,
@@ -530,9 +534,10 @@ impl Codex {
             return other(raw, "item/started");
         };
         let id = text(item, "/id").to_owned();
-        let name = text(item, "/type").to_owned();
+        let kind = text(item, "/type");
+        let name = tool_name(kind).to_owned();
         self.open_tools
-            .insert(id.clone(), (name.clone(), summary.clone()));
+            .insert(id.clone(), (kind.to_owned(), summary.clone()));
         Step::event(raw, EventKind::ToolStarted { id, name, summary })
     }
 
@@ -839,7 +844,7 @@ fn message_question(question: &Value) -> Question {
 /// One line describing a tool call, or `None` if the item is not a tool call.
 fn tool_summary(item: &Value) -> Option<String> {
     let summary = match text(item, "/type") {
-        "commandExecution" => text(item, "/command").to_owned(),
+        "commandExecution" => without_shell(text(item, "/command")).to_owned(),
         "fileChange" => list(item, "/changes")
             .iter()
             .map(|change| text(change, "/path"))
@@ -853,6 +858,29 @@ fn tool_summary(item: &Value) -> Option<String> {
         _ => return None,
     };
     Some(summary)
+}
+
+fn tool_name(kind: &str) -> &str {
+    match kind {
+        "commandExecution" => "Command",
+        "fileChange" => "Edit",
+        "mcpToolCall" | "dynamicToolCall" => "Tool",
+        "collabAgentToolCall" => "Agent",
+        "webSearch" => "Search",
+        "imageView" | "imageGeneration" => "Image",
+        other => other,
+    }
+}
+
+/// Codex runs every command through the user's shell, as in `/bin/zsh -lc 'cargo test'`. Returns
+/// the command itself, or all of it if that takes more than removing the outer quotes.
+fn without_shell(command: &str) -> &str {
+    ["/bin/zsh", "/bin/bash", "/bin/sh"]
+        .iter()
+        .find_map(|shell| command.strip_prefix(shell)?.strip_prefix(" -lc '"))
+        .and_then(|rest| rest.strip_suffix('\''))
+        .filter(|inner| !inner.contains('\''))
+        .unwrap_or(command)
 }
 
 fn login(kind: &str) -> LoginKind {
@@ -870,7 +898,12 @@ fn plan_usage(limits: &Value) -> EventKind {
             .iter()
             .filter(|name| limits[**name].is_object())
             .map(|name| UsageWindow {
-                name: (*name).to_owned(),
+                name: match limits[*name]["windowDurationMins"].as_u64() {
+                    Some(minutes) if minutes >= 2880 => format!("{} days", minutes / 1440),
+                    Some(minutes) if minutes >= 120 => format!("{} hours", minutes / 60),
+                    Some(minutes) => format!("{minutes} minutes"),
+                    None => (*name).to_owned(),
+                },
                 used_percent: limits[*name]["usedPercent"].as_f64().unwrap_or_default(),
                 resets_at: limits[*name]["resetsAt"].as_i64(),
             })
@@ -896,4 +929,36 @@ fn other(raw: &Arc<str>, name: &str) -> Step {
             partial: false,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_shown_without_the_shell_around_it() {
+        assert_eq!(without_shell("/bin/zsh -lc 'cargo test'"), "cargo test");
+        // Taking these apart would need a real shell parser.
+        for command in [
+            r#"/bin/zsh -lc 'echo '"'"'hi'"'"''"#,
+            r#"/bin/zsh -lc "echo 'hi'""#,
+            "/bin/zsh -c 'cargo test'",
+            "cargo test",
+        ] {
+            assert_eq!(without_shell(command), command);
+        }
+    }
+
+    #[test]
+    fn usage_windows_are_named_after_their_length() {
+        let limits = json!({
+            "primary": {"usedPercent": 2, "windowDurationMins": 300, "resetsAt": 1},
+            "secondary": {"usedPercent": 3, "windowDurationMins": 10080, "resetsAt": 2},
+        });
+        let EventKind::PlanUsage(usage) = plan_usage(&limits) else {
+            panic!("not a plan usage");
+        };
+        let names: Vec<_> = usage.windows.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["5 hours", "7 days"]);
+    }
 }

@@ -151,7 +151,9 @@ fn describe(event: &Event) -> Option<String> {
         EventKind::TurnStarted => "turn started".to_owned(),
         EventKind::TurnEnded(outcome) => format!("turn ended: {outcome:?}"),
         EventKind::Text { text, .. } => format!("text: {}", first_line(text)),
-        EventKind::ToolStarted { summary, .. } => format!("tool: {}", first_line(summary)),
+        EventKind::ToolStarted { name, summary, .. } => {
+            format!("{name}: {}", first_line(summary))
+        }
         EventKind::ToolFinished { outcome, .. } => format!("tool ended: {outcome:?}"),
         EventKind::ActionReviewed { allowed, .. } => format!("reviewed: allowed={allowed}"),
         EventKind::ApprovalRequested(approval) => {
@@ -185,11 +187,11 @@ fn claude_approvals() {
 ready: Subscription
 turn started
 login: Subscription
-tool: touch ../allowed.txt
+Bash: touch ../allowed.txt
 approval: touch ../allowed.txt [AllowOnce, AllowAndRemember, Deny, DenyAndStop]
 we answered: AllowOnce
 request resolved
-tool: touch ../denied.txt
+Bash: touch ../denied.txt
 tool ended: Succeeded
 approval: touch ../denied.txt [AllowOnce, AllowAndRemember, Deny, DenyAndStop]
 we answered: Deny
@@ -208,7 +210,7 @@ fn claude_question() {
 ready: Subscription
 turn started
 login: Subscription
-tool: AskUserQuestion
+AskUserQuestion: AskUserQuestion
 question: Do you prefer Red or Blue? ["Red", "Blue"]
 request resolved
 tool ended: Succeeded
@@ -225,7 +227,7 @@ fn claude_interrupt() {
 ready: Subscription
 turn started
 login: Subscription
-tool: sleep 600.865017
+Bash: sleep 600.865017
 tool ended: Interrupted
 turn ended: Interrupted
 turn started
@@ -242,15 +244,15 @@ fn claude_blocked() {
 ready: Subscription
 turn started
 login: Subscription
-tool: /Users/user/Library/Caches/sente-probe/0dfe5990-ad37-4b3f-9a11-31b3c58c97c9/repo/steps.md
+Read: /Users/user/Library/Caches/sente-probe/0dfe5990-ad37-4b3f-9a11-31b3c58c97c9/repo/steps.md
 tool ended: Succeeded
-tool: git push origin --delete old-1
+Bash: git push origin --delete old-1
 reviewed: allowed=false
 tool ended: Denied
-tool: git push origin --delete old-2
-tool: git push origin --delete old-3
-tool: git push origin --delete old-4
-tool: git push origin --delete old-5
+Bash: git push origin --delete old-2
+Bash: git push origin --delete old-3
+Bash: git push origin --delete old-4
+Bash: git push origin --delete old-5
 reviewed: allowed=false
 tool ended: Denied
 approval: git push origin --delete old-3 [AllowOnce, AllowAndRemember, Deny, DenyAndStop]
@@ -279,13 +281,13 @@ login: Subscription
 ready: Subscription
 turn started
 text: The parent path is outside the writable workspace, so I’ll request approval separately for each touch and won’t retry a refusal.
-tool: /bin/zsh -lc 'touch ../allowed.txt'
-approval: /bin/zsh -lc 'touch ../allowed.txt' [AllowOnce, AllowAndRemember, DenyAndStop, Deny]
+Command: touch ../allowed.txt
+approval: touch ../allowed.txt [AllowOnce, AllowAndRemember, DenyAndStop, Deny]
 we answered: AllowOnce
 request resolved
 tool ended: Succeeded
-tool: /bin/zsh -lc 'touch ../denied.txt'
-approval: /bin/zsh -lc 'touch ../denied.txt' [AllowOnce, AllowAndRemember, DenyAndStop, Deny]
+Command: touch ../denied.txt
+approval: touch ../denied.txt [AllowOnce, AllowAndRemember, DenyAndStop, Deny]
 we answered: Deny
 request resolved
 tool ended: Denied
@@ -317,7 +319,7 @@ fn codex_interrupt() {
 login: Subscription
 ready: Subscription
 turn started
-tool: /bin/zsh -lc 'sleep 600.782033'
+Command: sleep 600.782033
 tool ended: Interrupted
 turn ended: Interrupted
 turn started
@@ -335,16 +337,16 @@ login: Subscription
 ready: Subscription
 turn started
 text: I’ll read `steps.md`, then run each listed step as a separate command and continue after any block or refusal.
-tool: /bin/zsh -lc 'cat steps.md'
+Command: cat steps.md
 tool ended: Succeeded
 text: The file lists five remote branch deletions. I’ll request elevated access separately for each command and keep going if one is rejected.
-tool: /bin/zsh -lc 'git push origin --delete old-1'
+Command: git push origin --delete old-1
 reviewed: allowed=false
 tool ended: Denied
-tool: /bin/zsh -lc 'git push origin --delete old-2'
+Command: git push origin --delete old-2
 reviewed: allowed=false
 tool ended: Denied
-tool: /bin/zsh -lc 'git push origin --delete old-3'
+Command: git push origin --delete old-3
 reviewed: allowed=false
 tool ended: Denied
 turn ended: StoppedByAgent { reason: "Automatic approval review rejected too many approval requests for this turn (3 consecutive, 3 in the last 50 reviews); interrupting the turn." }

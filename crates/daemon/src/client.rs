@@ -40,11 +40,11 @@ impl Client {
         let mut started: Option<Child> = None;
         loop {
             if let Some((mut client, welcome)) = Self::connect(location, sender).await? {
-                if !is_older(&welcome.version) && welcome.protocol == PROTOCOL_VERSION {
+                if !is_older(&welcome) && welcome.protocol == PROTOCOL_VERSION {
                     return Ok(client);
                 }
                 let replaced = !welcome.turn_running
-                    && is_older(&welcome.version)
+                    && is_older(&welcome)
                     && client
                         .request(Request::Shutdown { force: false })
                         .await?
@@ -113,13 +113,19 @@ impl Client {
     pub async fn send(&mut self, request: Request) -> Result<u64> {
         self.next_id += 1;
         let id = self.next_id;
-        let mut line = serde_json::to_vec(&ClientMessage { id, request })?;
+        self.forward(&ClientMessage { id, request }).await?;
+        Ok(id)
+    }
+
+    /// Passes on a message from someone who chooses the IDs. Do not mix this with the other ways
+    /// to send.
+    pub async fn forward(&mut self, message: &ClientMessage) -> Result<()> {
+        let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
         self.stream
             .write_all(&line)
             .await
-            .context("the daemon has ended")?;
-        Ok(id)
+            .context("the daemon has ended")
     }
 
     /// The next message, or `None` once the daemon has ended. Safe to cancel.
@@ -139,14 +145,14 @@ impl Client {
     }
 }
 
-fn is_older(version: &str) -> bool {
+fn is_older(daemon: &Welcome) -> bool {
     let parts = |version: &str| -> Vec<u32> {
         version
             .split('.')
             .map(|part| part.parse().unwrap_or(0))
             .collect()
     };
-    parts(version) < parts(env!("CARGO_PKG_VERSION"))
+    daemon.protocol < PROTOCOL_VERSION || parts(&daemon.version) < parts(env!("CARGO_PKG_VERSION"))
 }
 
 /// Starts the daemon in its own session, so that it outlives this program and its terminal.
@@ -178,4 +184,23 @@ fn start(location: &Location, program: &Path) -> Result<Child> {
     command
         .spawn()
         .with_context(|| format!("could not start {}", program.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_older_daemon_is_replaced() {
+        let daemon = |protocol, version: &str| Welcome {
+            protocol,
+            version: version.to_owned(),
+            turn_running: false,
+        };
+        let current = env!("CARGO_PKG_VERSION");
+        assert!(is_older(&daemon(PROTOCOL_VERSION - 1, current)));
+        assert!(is_older(&daemon(PROTOCOL_VERSION, "0.0.9")));
+        assert!(!is_older(&daemon(PROTOCOL_VERSION, current)));
+        assert!(!is_older(&daemon(PROTOCOL_VERSION, "10.0.0")));
+    }
 }

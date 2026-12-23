@@ -1,0 +1,84 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test } from "vitest";
+import type { Approval, SessionInfo } from "../daemon/api";
+import { PlanUsage } from "../plan-usage";
+import { approval, question, session } from "../testing";
+import { Overview } from "./overview";
+
+function text(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const markup = (...sessions: SessionInfo[]) =>
+  renderToStaticMarkup(<Overview sessions={sessions} request={() => new Promise(() => {})} />);
+
+test("a waiting session is a card and not also a row", () => {
+  const waiting = session({
+    id: "w",
+    title: "Push the tag",
+    state: { type: "needs_you" },
+    waiting: [approval("1", { reason: "Needs the network" })],
+  });
+  const shown = text(markup(waiting, session({ title: "Fix the timetable" })));
+  expect(shown).toContain("1 session needs you");
+  expect(shown).toContain("Needs the network");
+  expect(shown.match(/Push the tag/g)).toHaveLength(1);
+  expect(shown.match(/Fix the timetable/g)).toHaveLength(1);
+});
+
+test("the options are the agent's own, in the same order for every agent", () => {
+  const options: Approval["options"] = [
+    { kind: "allow_and_remember", label: "Allow, and always allow `git push` permanently" },
+    { kind: "deny_and_stop", label: "Deny and stop" },
+    { kind: "deny", label: "Deny" },
+    { kind: "allow_once", label: "Allow once" },
+  ];
+  const html = markup(
+    session({ state: { type: "needs_you" }, waiting: [approval("1", { options })] }),
+  );
+  const labels = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(([, label]) =>
+    text(label ?? ""),
+  );
+  expect(labels).toEqual([
+    "Allow once",
+    "Deny",
+    "Deny and stop",
+    "Allow, and always allow git push permanently",
+  ]);
+});
+
+test("a question that is a secret is never shown as plain text", () => {
+  const secret = question({ choices: [], secret: true });
+  const html = markup(
+    session({
+      state: { type: "needs_you" },
+      waiting: [{ type: "questions", data: { request: "1", questions: [secret] } }],
+    }),
+  );
+  expect(html).toContain('type="password"');
+});
+
+test("without sessions, the page says how to start one", () => {
+  expect(text(markup())).toContain("sente chat claude");
+});
+
+test("usage from before the last reset is left out", () => {
+  const now = Date.now() / 1000;
+  const window = (name: string, used_percent: number, resets_at: number | null) => ({
+    name,
+    used_percent,
+    resets_at,
+  });
+  const windows = [
+    window("5 hours", 80, now - 60),
+    window("7 days", 41.6, now + 60),
+    window("30 days", 130, null),
+  ];
+  const usage = { exhausted: false, windows };
+  const shown = text(renderToStaticMarkup(<PlanUsage usage={[{ agent: "codex", usage }]} />));
+  expect(shown).toBe("Plan used Codex 7 days 42% Codex 30 days 100%");
+});

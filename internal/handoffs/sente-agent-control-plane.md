@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phase 0 is done.** This file is the design reference. Every Phase 0 check passed on Mac on 2026-12-22. See [Phase 0 results](#phase-0-results). The next step is Phase 1. Its plan is in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md), approved on 2026-12-22.
+**The design is agreed, and Phase 0 is done.** This file is the design reference. Every Phase 0 check passed on Mac on 2026-12-22. See [Phase 0 results](#phase-0-results). Phase 1 is in progress. Its plan and results so far are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md).
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 

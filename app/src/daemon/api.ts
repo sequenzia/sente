@@ -51,7 +51,7 @@ export type ErrorCode = "not_trusted" | "already_resolved" | "turn_running" | "u
 
 export type EventKind = { "type": "ready", "data": Ready } | { "type": "login", "data": LoginKind } | { "type": "turn_started" } | { "type": "turn_ended", "data": TurnOutcome } | { "type": "text_delta", "data": { item: string, text: string, } } | { "type": "text", "data": { item: string, text: string, } } | { "type": "tool_started", "data": { id: string, 
 /**
- * The agent's own name for the tool.
+ * A short name for the tool, such as `Bash` or `Edit`.
  */
 name: string, 
 /**
@@ -87,6 +87,11 @@ export type LoginKind = "subscription" | "api_key" | "unknown";
 export type Mode = "auto" | "ask" | "plan";
 
 export type NewSession = { agent: Agent, mode: Mode, model: string | null, effort: string | null, folder: Place, workspace: Workspace, };
+
+/**
+ * An approval or question that nobody has answered yet.
+ */
+export type OpenRequest = { "type": "approval", "data": Approval } | { "type": "questions", "data": { request: string, questions: Array<Question>, } };
 
 /**
  * Every session on every host, and what is left of the user's plans.
@@ -159,6 +164,14 @@ export type SessionInfo = { id: string, agent: Agent, capabilities: Capabilities
  */
 title: string | null, state: SessionState, 
 /**
+ * One line: the last thing the agent started in this turn, or why the turn was cut off.
+ */
+detail: string | null, 
+/**
+ * What the agent needs an answer to, oldest first.
+ */
+waiting: Array<OpenRequest>, 
+/**
  * False if the agent's process was stopped. The next prompt starts it again.
  */
 agent_running: boolean, 
@@ -183,7 +196,11 @@ export type ToolOutcome = "succeeded" | "failed" | "denied" | "interrupted";
 
 export type TurnOutcome = { "type": "completed" } | { "type": "interrupted" } | { "type": "stopped_by_agent", "data": { reason: string, } } | { "type": "failed", "data": { message: string, } };
 
-export type UsageWindow = { name: string, used_percent: number, 
+export type UsageWindow = { 
+/**
+ * How long the window is, such as `5 hours`.
+ */
+name: string, used_percent: number, 
 /**
  * Unix time in seconds.
  */

@@ -536,7 +536,11 @@ fn plan_usage(info: &Value) -> EventKind {
             .into_iter()
             .flatten()
             .map(|(name, window)| UsageWindow {
-                name: name.clone(),
+                name: match name.as_str() {
+                    "five_hour" => "5 hours".to_owned(),
+                    "seven_day" => "7 days".to_owned(),
+                    other => other.replace('_', " "),
+                },
                 used_percent: window["utilization"].as_f64().unwrap_or_default() * 100.0,
                 resets_at: window["resetsAt"].as_i64(),
             })

@@ -1,0 +1,17 @@
+[package]
+name = "sente-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+sente-core.workspace = true
+sente-daemon.workspace = true
+serde.workspace = true
+tauri.workspace = true
+tokio.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true

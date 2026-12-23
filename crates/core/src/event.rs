@@ -36,7 +36,7 @@ pub enum EventKind {
     },
     ToolStarted {
         id: String,
-        /// The agent's own name for the tool.
+        /// A short name for the tool, such as `Bash` or `Edit`.
         name: String,
         /// One line describing the call, such as the command.
         summary: String,
@@ -220,6 +220,7 @@ pub struct PlanUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "api.ts")]
 pub struct UsageWindow {
+    /// How long the window is, such as `5 hours`.
     pub name: String,
     pub used_percent: f64,
     /// Unix time in seconds.
