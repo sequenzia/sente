@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phase 0 is built.** This file is the design reference. Every Phase 0 check that a program can judge passed on Mac on 2026-12-22. The user still has to confirm by eye that a reattached terminal looks right. See [Phase 0 results](#phase-0-results). The next step is a plan for Phase 1, which needs the user's go-ahead.
+**The design is agreed, and Phase 0 is done.** This file is the design reference. Every Phase 0 check passed on Mac on 2026-12-22. See [Phase 0 results](#phase-0-results). The next step is a plan for Phase 1, which needs the user's go-ahead.
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 
@@ -43,7 +43,7 @@ Sente is a custom control plane for managing and orchestrating several coding ag
 | Tauri for the desktop shell | Leaning; passed the Phase 0 check on Mac, with xterm.js in WebGL mode. Electron is the fallback |
 | Separate daemon that owns the agents | Suggested |
 | `claude-codes` behind our own adapter | Suggested; worked in Phase 0 |
-| herdr-core for terminals | Suggested; passed the Phase 0 checks, apart from the user's look at the display |
+| herdr-core for terminals | Suggested; passed the Phase 0 checks on Mac |
 | Overview of all sessions as the home screen | Decided 2026-12-22 |
 | Worktrees in Phase 1 | Decided 2026-12-22 |
 | Orchestration as a client of the daemon, not part of it | Decided 2026-12-22 |
@@ -371,7 +371,7 @@ Checked on 2026-12-22 on an Apple M4 Pro, with Claude Code 2.1.357, Codex 0.180.
 |---|---|---|
 | 0a and 0b, checks 1 to 9 | Pass, three full runs in a row | Pass, three full runs in a row |
 | 0c.1 Reattached display, compared by program | Pass | Pass |
-| 0c.1 Reattached display, by eye | Waiting for the user | Waiting for the user |
+| 0c.1 Reattached display, by eye | Pass, confirmed by the user | Pass, confirmed by the user |
 | 0c.2 Status arrives | Pass, with the reason it is blocked | Pass, with only the kind of block |
 | 0c.3 A chat continues in a terminal | Pass | Pass |
 | 0c.4 Tauri rendering | Pass with WebGL, fail without | Same page |

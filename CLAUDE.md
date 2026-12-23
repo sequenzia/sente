@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phase 0 is built:** a command-line program that drives both agents. There is no daemon, database or UI yet.
+**Phase 0 is done:** a command-line program that drives both agents. There is no daemon, database or UI yet.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 
