@@ -43,3 +43,78 @@
     @apply font-mono;
   }
 }
+
+@layer components {
+  /* An agent's reply, which is Markdown. */
+  .reply {
+    @apply flex min-w-0 flex-col gap-2.5 wrap-anywhere;
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      @apply mt-2 font-semibold first:mt-0;
+    }
+
+    h1,
+    h2 {
+      @apply text-[17px];
+    }
+
+    ul,
+    ol {
+      @apply flex list-disc flex-col gap-1 pl-6;
+    }
+
+    ol {
+      @apply list-decimal;
+    }
+
+    li > :where(ul, ol, p + p, pre) {
+      @apply mt-1.5;
+    }
+
+    li:has(> input) {
+      @apply -ml-5 list-none;
+    }
+
+    a {
+      @apply text-working underline underline-offset-3;
+    }
+
+    code {
+      @apply rounded-[5px] bg-raised px-1.5 py-px text-[13px];
+    }
+
+    pre {
+      @apply overflow-x-auto rounded-lg border border-line bg-card px-3.5 py-2.5 leading-normal;
+    }
+
+    pre code {
+      @apply bg-transparent p-0;
+    }
+
+    blockquote {
+      @apply flex flex-col gap-2.5 border-line border-l-2 pl-3.5 text-soft;
+    }
+
+    hr {
+      @apply border-line;
+    }
+
+    table {
+      @apply text-sm;
+    }
+
+    th,
+    td {
+      @apply border border-line px-2.5 py-1.5 text-start align-top wrap-normal;
+    }
+
+    th {
+      @apply font-semibold;
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { session } from "../testing";
+import { agent, numbered, session } from "../testing";
 import type { ClientMessage, Reply } from "./api";
 import { Daemon, RefusedError, type Shell, type Update } from "./connection";
 
@@ -34,6 +34,7 @@ const EMPTY: Reply = { type: "overview", data: { sessions: [], usage: [] } };
 
 let shell: TestShell;
 let daemon: Daemon;
+let frames: (() => void)[];
 
 async function connected(overview = EMPTY): Promise<void> {
   const connecting = daemon.connect();
@@ -45,7 +46,8 @@ async function connected(overview = EMPTY): Promise<void> {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   shell = new TestShell();
-  daemon = new Daemon(shell);
+  daemon = new Daemon(shell, (run) => frames.push(run));
+  frames = [];
 });
 
 afterEach(() => {
@@ -110,4 +112,99 @@ test("a failed start is shown and can be tried again", async () => {
   shell.failure = null;
   await connected();
   expect(daemon.snapshot().status.type).toBe("connected");
+});
+
+const say = (item: string, text: string) => agent({ type: "text", data: { item, text } });
+const texts = () =>
+  daemon.snapshot().chat?.log.items.map((item) => (item.type === "reply" ? item.text : item.type));
+const tellEvents = (id: string, events: ReturnType<typeof numbered>) =>
+  shell.tell({ type: "message", data: { type: "events", data: { session: id, events } } });
+
+test("only the open session's events are shown, and opening another closes it", async () => {
+  await connected();
+  daemon.open("a");
+  expect(shell.sent.at(-1)?.request).toEqual({
+    type: "open_session",
+    data: { session: "a", after: 0 },
+  });
+  tellEvents("a", numbered([say("1", "From a")]));
+  tellEvents("b", numbered([say("1", "From b")]));
+  expect(texts()).toEqual(["From a"]);
+
+  daemon.open("b");
+  expect(shell.sent.slice(-2).map(({ request }) => request.type)).toEqual([
+    "close_session",
+    "open_session",
+  ]);
+  tellEvents("a", numbered([say("2", "Too late")], 1));
+  expect(texts()).toEqual([]);
+  daemon.open(null);
+  expect(daemon.snapshot().chat).toBeNull();
+  expect(shell.sent.at(-1)?.request.type).toBe("close_session");
+});
+
+test("after a reconnect, the open chat goes on where it stopped", async () => {
+  await connected();
+  daemon.open("a");
+  const half = agent({ type: "text_delta", data: { item: "2", text: "Tw" } });
+  tellEvents("a", numbered([say("1", "One"), half]));
+  expect(texts()).toEqual(["One", "Tw"]);
+
+  vi.setSystemTime(Date.now() + 60_000);
+  shell.tell({ type: "closed" });
+  await vi.waitFor(() => expect(shell.sent.at(-1)?.request.type).toBe("watch_sessions"));
+  shell.answer(EMPTY);
+  await vi.waitFor(() =>
+    expect(shell.sent.at(-1)?.request).toEqual({
+      type: "open_session",
+      data: { session: "a", after: 1 },
+    }),
+  );
+  tellEvents("a", numbered([say("2", "Two")], 1));
+  expect(texts()).toEqual(["One", "Two"]);
+});
+
+test("a chat that cannot be loaded says why", async () => {
+  await connected();
+  daemon.open("a");
+  const id = shell.sent.at(-1)?.id ?? 0;
+  const error = { code: "failed" as const, message: "There is no such session." };
+  shell.tell({ type: "message", data: { type: "refused", data: { id, error } } });
+  await vi.waitFor(() => expect(daemon.snapshot().chat?.problem).toBe("There is no such session."));
+});
+
+test("a session that finishes elsewhere has a new reply until it is opened", async () => {
+  const working = session({ id: "a", state: { type: "working" } });
+  await connected({ type: "overview", data: { sessions: [working], usage: [] } });
+  const idle = { ...working, state: { type: "idle" as const } };
+  shell.tell({ type: "message", data: { type: "session", data: idle } });
+  expect([...daemon.snapshot().unread]).toEqual(["a"]);
+  daemon.open("a");
+  expect([...daemon.snapshot().unread]).toEqual([]);
+});
+
+test("many pieces of a reply are drawn together", async () => {
+  await connected();
+  daemon.open("a");
+  const heard: unknown[] = [];
+  daemon.subscribe(() => heard.push(texts()));
+  for (const text of ["One", " two", " three"]) {
+    tellEvents("a", numbered([agent({ type: "text_delta", data: { item: "1", text } })]));
+  }
+  expect(texts()).toEqual(["One two three"]);
+  expect(heard).toEqual([]);
+  expect(frames).toHaveLength(1);
+  frames.pop()?.();
+  expect(heard).toEqual([["One two three"]]);
+  tellEvents("a", numbered([say("1", "One two three.")]));
+  expect(frames).toHaveLength(1);
+});
+
+test("late events of the session that was open before are ignored", async () => {
+  await connected();
+  daemon.open("a");
+  tellEvents("a", numbered([say("1", "One")]));
+  daemon.open("b");
+  tellEvents("a", numbered([say("1", "One")]));
+  expect(texts()).toEqual([]);
 });

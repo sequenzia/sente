@@ -1,6 +1,6 @@
 //! Claude Code, through `claude --print` with JSON lines on stdin and stdout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,6 +33,8 @@ pub struct Claude {
     login: Option<LoginKind>,
     /// Approvals and questions waiting for an answer, with the tool input they are about.
     pending: HashMap<String, Value>,
+    /// Calls of the question tool. They are reported as questions, and not as tools too.
+    question_calls: HashSet<String>,
 }
 
 impl Claude {
@@ -54,6 +56,7 @@ impl Claude {
             run: new_run(),
             login: None,
             pending: HashMap::new(),
+            question_calls: HashSet::new(),
         }
     }
 
@@ -237,6 +240,10 @@ impl Claude {
                     let text = text(block, "/text").to_owned();
                     step.push(raw, EventKind::Text { item, text });
                 }
+                "tool_use" if text(block, "/name") == QUESTION_TOOL => {
+                    self.question_calls.insert(text(block, "/id").to_owned());
+                    step.events.extend(other(raw, QUESTION_TOOL).events);
+                }
                 "tool_use" => {
                     let name = text(block, "/name");
                     step.push(
@@ -256,6 +263,8 @@ impl Claude {
 
     fn receive_result(&mut self, raw: &Arc<str>, message: &Value) -> Step {
         self.running = false;
+        // A reply that was cut off has used this number without being counted.
+        self.text_blocks += 1;
         let outcome = if text(message, "/terminal_reason").starts_with("aborted") {
             TurnOutcome::Interrupted
         } else if message["is_error"] == true {
@@ -355,7 +364,7 @@ impl Adapter for Claude {
             "system" => self.receive_system(&raw, &message),
             "stream_event" => self.receive_stream_event(&raw, &message),
             "assistant" => self.receive_assistant(&raw, &message),
-            "user" => tool_results(&raw, &message),
+            "user" => tool_results(&raw, &message, &mut self.question_calls),
             "rate_limit_event" => Step::event(&raw, plan_usage(&message["rate_limit_info"])),
             "result" => self.receive_result(&raw, &message),
             name => other(&raw, name),
@@ -485,13 +494,13 @@ pub(crate) fn choices(question: &Value) -> Vec<Choice> {
         .collect()
 }
 
-fn tool_results(raw: &Arc<str>, message: &Value) -> Step {
+fn tool_results(raw: &Arc<str>, message: &Value, question_calls: &mut HashSet<String>) -> Step {
     let mut step = Step::default();
     for block in list(message, "/message/content") {
-        if text(block, "/type") != "tool_result" {
+        let id = text(block, "/tool_use_id");
+        if text(block, "/type") != "tool_result" || question_calls.remove(id) {
             continue;
         }
-        let id = text(block, "/tool_use_id");
         let details = list(message, "/tool_result_meta")
             .iter()
             .find(|details| text(details, "/id") == id)
@@ -568,4 +577,46 @@ fn other(raw: &Arc<str>, name: &str) -> Step {
 
 fn to_value(message: impl serde::Serialize) -> Value {
     serde_json::to_value(message).expect("protocol messages always convert to JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::adapter::Mode;
+
+    #[test]
+    fn the_reply_after_one_that_was_cut_off_has_its_own_id() {
+        let mut claude = Claude::new(StartOptions {
+            cwd: "/repo".into(),
+            project: "/repo".into(),
+            mode: Mode::Ask,
+            login: crate::environment::Login::SubscriptionOnly,
+            model: None,
+            effort: None,
+            resume: None,
+            extra_args: Vec::new(),
+        });
+        let mut item = |message: Value| {
+            let step = claude.receive(message.to_string().into());
+            match &step.events[0].kind {
+                EventKind::TextDelta { item, .. } | EventKind::Text { item, .. } => item.clone(),
+                other => format!("{other:?}"),
+            }
+        };
+        let piece = json!({
+            "type": "stream_event",
+            "event": {"delta": {"type": "text_delta", "text": "One"}},
+        });
+        let whole = json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "One"}]},
+        });
+        let cut_off = item(piece.clone());
+        item(json!({"type": "result", "terminal_reason": "aborted_streaming"}));
+        let next = item(piece);
+        assert_ne!(cut_off, next);
+        assert_eq!(next, item(whole));
+    }
 }

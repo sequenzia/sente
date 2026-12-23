@@ -1,19 +1,21 @@
 import { useId, useState } from "react";
 import type { Approval, QuestionAnswer, Reply, Request } from "../daemon/api";
 import { messageOf, RefusedError } from "../daemon/connection";
-import { ApprovalForm } from "../requests/approval-form";
-import { QuestionForm } from "../requests/question-form";
 import { age, agentName, place, repository, requestId, title } from "../sessions";
 import { StateDot } from "../state-mark";
 import { useNow } from "../use-now";
+import { ApprovalForm } from "./approval-form";
 import type { Card } from "./cards";
+import { QuestionForm } from "./question-form";
 
 interface Props {
   card: Card;
   request(request: Request): Promise<Reply>;
+  /** Opens the session's chat. Left out in that chat itself, where the card names no session. */
+  onOpen?(session: string): void;
 }
 
-export function RequestCard({ card, request }: Props) {
+export function RequestCard({ card, request, onOpen }: Props) {
   const { session, isOpen } = card;
   const now = useNow();
   const heading = useId();
@@ -39,27 +41,44 @@ export function RequestCard({ card, request }: Props) {
   const isOff = isSent || !isOpen;
   // Has a fixed place, because a card that grows would push others under the pointer.
   const status = !isOff
-    ? age(session.changed_at, now)
+    ? onOpen && age(session.changed_at, now)
     : isSent
       ? "Answered"
       : "No longer needs an answer";
+  const isApproval = card.request.type === "approval";
+  const needs = isApproval ? "needs your approval" : "has a question";
 
   return (
     <section
       aria-labelledby={heading}
-      className="flex flex-col gap-3.5 rounded-xl border border-line bg-card px-5 pt-4.5 pb-5"
+      className={`flex flex-col gap-3.5 rounded-xl border bg-card px-5 pt-4.5 pb-5 ${onOpen || isOff ? "border-line" : "border-waiting"}`}
     >
       <div className="flex flex-col gap-0.5">
         <div className="flex items-center gap-2">
-          <StateDot state={session.state} />
-          <h2 id={heading} className="truncate font-semibold text-base">
-            {title(session)}
+          {onOpen && <StateDot state={session.state} />}
+          <h2
+            id={heading}
+            className={`flex min-w-0 font-semibold text-base ${onOpen || isOff ? "" : "text-waiting"}`}
+          >
+            {onOpen ? (
+              <button
+                type="button"
+                className="truncate underline-offset-3 hover:underline"
+                onClick={() => onOpen(session.id)}
+              >
+                {title(session)}
+              </button>
+            ) : (
+              `${agentName(session.agent)} ${needs}`
+            )}
           </h2>
           <span className="ml-auto flex-none text-[13px] text-soft">{status}</span>
         </div>
-        <p className="truncate pl-4.5 text-[13px] text-soft">
-          {agentName(session.agent)} in {repository(session)}, {place(session)}
-        </p>
+        {onOpen && (
+          <p className="truncate pl-4.5 text-[13px] text-soft">
+            {agentName(session.agent)} in {repository(session)}, {place(session)}
+          </p>
+        )}
       </div>
       {card.request.type === "approval" ? (
         <ApprovalForm approval={card.request.data as Approval} isOff={isOff} onChoose={choose} />

@@ -1,17 +1,43 @@
 import { expect, test } from "vitest";
-import { age, detail, inOrder, place, repository, resetTime, title } from "./sessions";
+import {
+  age,
+  detail,
+  inOrder,
+  place,
+  repository,
+  resetTime,
+  title,
+  withNewReplies,
+} from "./sessions";
 import { session } from "./testing";
 
 test("problems come first, and running sessions do not move when they change", () => {
   const sessions = [
     session({ id: "idle", changed_at: 90 }),
+    session({ id: "unread", changed_at: 10 }),
     session({ id: "older", state: { type: "working" }, created_at: 1, changed_at: 80 }),
     session({ id: "newer", state: { type: "working" }, created_at: 2, changed_at: 70 }),
     session({ id: "failed", state: { type: "failed", data: { message: "no" } }, changed_at: 5 }),
     session({ id: "cut off", state: { type: "interrupted" }, changed_at: 6 }),
   ];
-  const order = inOrder(sessions).map(({ id }) => id);
-  expect(order).toEqual(["failed", "cut off", "newer", "older", "idle"]);
+  const order = inOrder(sessions, new Set(["unread"])).map(({ id }) => id);
+  expect(order).toEqual(["failed", "cut off", "newer", "older", "unread", "idle"]);
+});
+
+test("a reply is new if its turn ended while the session was not open", () => {
+  const none: ReadonlySet<string> = new Set();
+  const idle = session({ id: "a" });
+  const working = session({ id: "a", state: { type: "working" } });
+  const failed = session({ id: "a", state: { type: "failed", data: { message: "no" } } });
+  const unread = withNewReplies(none, [working], [idle], undefined);
+  expect([...unread]).toEqual(["a"]);
+  expect([...withNewReplies(none, [working], [idle], "a")]).toEqual([]);
+  // Sessions that were already idle when the app started say nothing new.
+  expect([...withNewReplies(none, [], [idle], undefined)]).toEqual([]);
+  expect([...withNewReplies(none, [working], [failed], undefined)]).toEqual([]);
+
+  expect(withNewReplies(unread, [idle], [idle], undefined)).toBe(unread);
+  expect([...withNewReplies(unread, [idle], [working], undefined)]).toEqual([]);
 });
 
 test("the place says which copy of the repository it is", () => {

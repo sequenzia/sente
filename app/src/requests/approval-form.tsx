@@ -57,7 +57,7 @@ export function ApprovalForm({ approval, isOff, onChoose }: Props) {
 }
 
 /** Labels can contain code between backticks. */
-function Label({ text }: { text: string }) {
+export function Label({ text }: { text: string }) {
   return text.split("`").map((part, index) =>
     // biome-ignore lint/suspicious/noArrayIndexKey: the parts of a label never move
     index % 2 === 1 ? <code key={index}>{part}</code> : part,

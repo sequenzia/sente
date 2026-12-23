@@ -1,6 +1,6 @@
 /** How sessions are named, ordered and described. */
 
-import type { Agent, OpenRequest, SessionInfo, SessionState } from "./daemon/api";
+import type { Agent, Mode, OpenRequest, SessionInfo, SessionState } from "./daemon/api";
 
 const STATES: Record<SessionState["type"], { name: string; rank: number }> = {
   needs_you: { name: "Needs you", rank: 0 },
@@ -14,8 +14,18 @@ const STATES: Record<SessionState["type"], { name: string; rank: number }> = {
 
 const AGENTS: Record<Agent, string> = { claude: "Claude", codex: "Codex" };
 
+const MODES: Record<Mode, string> = {
+  auto: "Auto mode",
+  ask: "Asks before acting",
+  plan: "Plan only",
+};
+
 export function agentName(agent: Agent): string {
   return AGENTS[agent];
+}
+
+export function modeName(mode: Mode): string {
+  return MODES[mode];
 }
 
 export function stateName(state: SessionState): string {
@@ -26,14 +36,34 @@ export function isRunning({ state }: SessionInfo): boolean {
   return state.type === "starting" || state.type === "working";
 }
 
-/** Problems first, then what is running, then the rest. */
-export function inOrder(sessions: readonly SessionInfo[]): SessionInfo[] {
+/** Problems first, then what is running, new replies, and the rest. */
+export function inOrder(
+  sessions: readonly SessionInfo[],
+  unread: ReadonlySet<string>,
+): SessionInfo[] {
+  const rank = ({ id, state }: SessionInfo) => STATES[state.type].rank - (unread.has(id) ? 0.5 : 0);
   // A running session changes all the time, and should not move each time.
   const time = (session: SessionInfo) =>
     isRunning(session) ? session.created_at : session.changed_at;
-  return [...sessions].sort(
-    (a, b) => STATES[a.state.type].rank - STATES[b.state.type].rank || time(b) - time(a),
-  );
+  return [...sessions].sort((a, b) => rank(a) - rank(b) || time(b) - time(a));
+}
+
+/** Adds the sessions that have finished a turn, and drops those that are at work again. */
+export function withNewReplies(
+  unread: ReadonlySet<string>,
+  before: readonly SessionInfo[],
+  after: readonly SessionInfo[],
+  open: string | undefined,
+): ReadonlySet<string> {
+  const states = new Map(before.map(({ id, state }) => [id, state.type]));
+  const hasNew = ({ id, state }: SessionInfo) => {
+    const earlier = states.get(id);
+    const hasFinished = earlier === "working" || earlier === "needs_you";
+    return state.type === "idle" && id !== open && (hasFinished || unread.has(id));
+  };
+  const next = after.filter(hasNew).map(({ id }) => id);
+  const isSame = next.length === unread.size && next.every((id) => unread.has(id));
+  return isSame ? unread : new Set(next);
 }
 
 export function title(session: SessionInfo): string {

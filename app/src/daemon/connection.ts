@@ -1,3 +1,5 @@
+import { add, EMPTY, type Log, withoutUnfinished } from "../chat/log";
+import { withNewReplies } from "../sessions";
 import type {
   AgentUsage,
   ClientMessage,
@@ -5,6 +7,7 @@ import type {
   ErrorCode,
   Reply,
   Request,
+  SessionEvent,
   SessionInfo,
 } from "./api";
 
@@ -25,6 +28,17 @@ export interface Snapshot {
   status: Status;
   sessions: readonly SessionInfo[];
   usage: readonly AgentUsage[];
+  chat: Chat | null;
+  /** The sessions with a reply that arrived while they were not open. */
+  unread: ReadonlySet<string>;
+}
+
+/** The session that the user has open. */
+export interface Chat {
+  session: string;
+  log: Log;
+  /** Why the log could not be loaded. */
+  problem: string | null;
 }
 
 /** The daemon understood a request and refused it. */
@@ -47,13 +61,25 @@ const SHORTEST_CONNECTION = 5000;
 
 export class Daemon {
   #shell: Shell;
-  #snapshot: Snapshot = { status: { type: "connecting" }, sessions: [], usage: [] };
+  #snapshot: Snapshot = {
+    status: { type: "connecting" },
+    sessions: [],
+    usage: [],
+    chat: null,
+    unread: new Set(),
+  };
   #listeners = new Set<() => void>();
   #waiting = new Map<number, Waiting>();
   #nextId = 1;
+  #nextFrame: (run: () => void) => void;
+  #isWaitingForFrame = false;
 
-  constructor(shell: Shell) {
+  constructor(
+    shell: Shell,
+    nextFrame: (run: () => void) => void = (run) => requestAnimationFrame(run),
+  ) {
     this.#shell = shell;
+    this.#nextFrame = nextFrame;
   }
 
   readonly snapshot = (): Snapshot => this.#snapshot;
@@ -77,6 +103,46 @@ export class Daemon {
       await this.request({ type: "watch_sessions" });
     } catch (error) {
       this.#change({ status: { type: "failed", message: messageOf(error) } });
+      return;
+    }
+    const { chat } = this.#snapshot;
+    if (chat) {
+      await this.#load({ ...chat, log: withoutUnfinished(chat.log), problem: null });
+    }
+  }
+
+  /** Shows this session's chat, or none. */
+  open(session: string | null): void {
+    const before = this.#snapshot.chat?.session ?? null;
+    if (session === before) {
+      return;
+    }
+    if (before) {
+      // If this fails, the connection is gone and nothing is open any more.
+      this.request({ type: "close_session", data: { session: before } }).catch(() => {});
+    }
+    if (session) {
+      const unread = new Set(this.#snapshot.unread);
+      unread.delete(session);
+      this.#change({ unread });
+      void this.#load({ session, log: EMPTY, problem: null });
+    } else {
+      this.#change({ chat: null });
+    }
+  }
+
+  /** Asks for everything that is not in the log yet. */
+  async #load(chat: Chat): Promise<void> {
+    this.#change({ chat });
+    const { session, log } = chat;
+    try {
+      await this.request({ type: "open_session", data: { session, after: log.last } });
+    } catch (error) {
+      const { chat } = this.#snapshot;
+      // Without a connection, the page says so, and loads this again once there is one.
+      if (error instanceof RefusedError && chat?.session === session) {
+        this.#change({ chat: { ...chat, problem: error.message } });
+      }
     }
   }
 
@@ -97,7 +163,8 @@ export class Daemon {
       case "reply": {
         const { id, reply } = message.data;
         if (reply.type === "overview") {
-          this.#change({ status: { type: "connected" }, ...reply.data });
+          const { sessions, usage } = reply.data;
+          this.#change({ status: { type: "connected" }, usage, ...this.#sessions(sessions) });
         }
         this.#take(id)?.resolve(reply);
         break;
@@ -109,7 +176,14 @@ export class Daemon {
       }
       case "session": {
         const others = this.#snapshot.sessions.filter(({ id }) => id !== message.data.id);
-        this.#change({ sessions: [...others, message.data] });
+        this.#change(this.#sessions([...others, message.data]));
+        break;
+      }
+      case "events": {
+        const { chat } = this.#snapshot;
+        if (chat?.session === message.data.session) {
+          this.#addEvents(chat, message.data.events);
+        }
         break;
       }
       case "plan_usage": {
@@ -118,6 +192,11 @@ export class Daemon {
         break;
       }
     }
+  }
+
+  #sessions(sessions: readonly SessionInfo[]): Partial<Snapshot> {
+    const { unread, sessions: before, chat } = this.#snapshot;
+    return { sessions, unread: withNewReplies(unread, before, sessions, chat?.session) };
   }
 
   #closed(lasted: number): void {
@@ -138,6 +217,21 @@ export class Daemon {
     const waiting = this.#waiting.get(id);
     this.#waiting.delete(id);
     return waiting;
+  }
+
+  /**
+   * Tells the page at most once per frame. A fast reply can arrive in hundreds of pieces a second,
+   * and drawing each one could take longer than the time until the next, which freezes the page.
+   */
+  #addEvents(chat: Chat, events: readonly SessionEvent[]): void {
+    this.#snapshot = { ...this.#snapshot, chat: { ...chat, log: add(chat.log, events) } };
+    if (!this.#isWaitingForFrame) {
+      this.#isWaitingForFrame = true;
+      this.#nextFrame(() => {
+        this.#isWaitingForFrame = false;
+        this.#change({});
+      });
+    }
   }
 
   #change(change: Partial<Snapshot>): void {

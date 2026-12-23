@@ -1,6 +1,14 @@
 /** Building blocks for tests. */
 
-import type { Approval, OpenRequest, Question, SessionInfo } from "./daemon/api";
+import type {
+  Approval,
+  Entry,
+  EventKind,
+  OpenRequest,
+  Question,
+  SessionEvent,
+  SessionInfo,
+} from "./daemon/api";
 
 export function session(fields: Partial<SessionInfo> = {}): SessionInfo {
   return {
@@ -52,4 +60,31 @@ export function question(fields: Partial<Question> = {}): Question {
     secret: false,
     ...fields,
   };
+}
+
+/** Numbers events the way the daemon does. Pieces of something unfinished get no number. */
+export function numbered(entries: readonly Entry[], after = 0): SessionEvent[] {
+  let last = after;
+  return entries.map((entry) => {
+    const type = entry.type === "agent" ? entry.data.type : null;
+    const number = type === "text_delta" || type === "tool_output" ? null : ++last;
+    return { number, at: 0, entry };
+  });
+}
+
+export function agent(event: EventKind): Entry {
+  return { type: "agent", data: event };
+}
+
+/** What a user reads in some HTML. */
+export function text(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
 }

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has the overview so far, and the chat comes next.
+**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has the overview and the chat so far, and starting new sessions comes next.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan, the current step.
@@ -35,7 +35,7 @@ pnpm install
 pnpm tauri dev                                  # the app, reloading as you edit
 pnpm tauri build                                # writes target/release/bundle/macos/Sente.app
 pnpm test                                       # also: pnpm check (Biome), pnpm fix, pnpm tsc
-cargo clippy -p sente-app                       # the other cargo commands leave the app out
+cargo clippy -p sente-app                       # also: cargo test -p sente-app. The other cargo commands leave the app out
 ```
 
 `probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent.
@@ -63,7 +63,7 @@ In the daemon, one task per session (`session.rs`) owns the agent, its open appr
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
-In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. Only `shell.ts` knows about Tauri. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome.
+In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome.
 
 Raise `PROTOCOL_VERSION` when an older client or daemon could not understand a change. New fields in stored types need `#[serde(default)]`, unless they are an `Option`.
 

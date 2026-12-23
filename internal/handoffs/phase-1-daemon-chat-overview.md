@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 and 8 are built](#part-b-progress). Step 9 is next.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 to 9 are built](#part-b-progress). Step 10 is next.
 
 ## Start here
 
@@ -59,6 +59,7 @@ flowchart TB
 | `react` 19, `react-dom`, `typescript`, `vite`, `@vitejs/plugin-react` | UI |
 | `@types/react`, `@types/react-dom` | Types for React. Approved on 2026-12-23 |
 | `react-markdown` | Agent replies. It shows any HTML in a reply as plain text |
+| `remark-gfm` | Tables, task lists, strikethrough and plain web addresses in replies. Approved on 2026-12-23 |
 | `tailwindcss` 4, `@tailwindcss/vite` | Styling |
 | `vitest`, `@biomejs/biome` | UI tests, and linting and formatting |
 
@@ -195,6 +196,31 @@ Stand-in agents cover the rest in `crates/daemon/tests/daemon.rs`, including joi
 Twenty-one faults were added on purpose, one at a time. Two went unnoticed at first, so their tests were made stricter, and now a test notices each one.
 
 The page was clicked through in Chrome and drawn in WebKit, both connected to a real daemon. A picture of the app's own window then showed a layout fault that only WebKit has: it counts a `legend` twice when its `fieldset` is a flex item, which left an empty strip in question cards. The fix was measured in WebKit. Nobody has clicked inside the app's own window yet, because the terminal may record the screen but not send clicks.
+
+**Step 9, chat:** built on 2026-12-23. A click on a session or on a card's title opens its chat, with the other sessions in a list beside it. In a narrow window that list is hidden, and the Sente name leads back to the overview. Two things go beyond the mock-up: open requests stay at the end of the chat instead of among the messages, and a "Jump to the end" button appears after scrolling up.
+
+| Tested | Result |
+|---|---|
+| Real Claude and Codex through the page | Both ran a command, stopped during a reply and carried on. A Codex approval and a Claude question were answered in the chat. `~/.codex/config.toml` did not change |
+| 300 messages while a reply streams at 100 words a second (check 11) | 60 frames a second in WebKit, and no frame took longer than 25 ms |
+| Daemon killed during a reply | The chat comes back with everything but the unfinished reply, and the message being written is still there |
+| Double clicks and repeated Enter on an approval | Only that one is answered. The next one waits below it |
+| Text and a second request arriving while the pointer is on a card | The card does not move |
+| The built page under the app's content policy | Works, without a violation. The bundled app loads it and connects |
+| `sente probe claude`, because the adapter changed | All nine checks pass |
+
+Forty-three faults were added on purpose, one at a time, including eleven from step 8. Four went unnoticed at first, and now a test notices each one.
+
+**What we learned:**
+- Drawing every piece of a fast reply can freeze the page. It now draws at most once per frame.
+- After an interrupted reply, Claude's next one had the same ID in Sente, so the two could run together. The adapter counts the interrupted one now.
+- Claude reports a question twice, as a tool and as a question. The adapter leaves out the tool.
+- A list that grows from its end (`column-reverse`) keeps the end in view by itself. Correcting the scroll position after each change lost the end now and then.
+- Agents mean their line breaks. Markdown alone shows single ones as spaces, so the chat keeps them.
+
+**Not tested:** a click on a link in the app's own window, and a real Claude approval in the chat, because the user's settings allow every command. The probe covers that approval without the page.
+
+**Known limit:** the unfinished reply is parsed again for every frame. At 900 words a second, a single reply of more than about 3,000 words drops below 60 frames, to about 30.
 
 ## Checks
 

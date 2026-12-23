@@ -2,19 +2,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { Approval, SessionInfo } from "../daemon/api";
 import { PlanUsage } from "../plan-usage";
-import { approval, question, session } from "../testing";
+import { approval, question, session, text } from "../testing";
 import { Overview } from "./overview";
 
-function text(html: string): string {
-  return html
-    .replace(/<[^>]*>/g, " ")
-    .replace(/&#x27;/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 const markup = (...sessions: SessionInfo[]) =>
-  renderToStaticMarkup(<Overview sessions={sessions} request={() => new Promise(() => {})} />);
+  renderToStaticMarkup(
+    <Overview
+      sessions={sessions}
+      unread={new Set(["unread"])}
+      onOpen={() => {}}
+      request={() => new Promise(() => {})}
+    />,
+  );
 
 test("a waiting session is a card and not also a row", () => {
   const waiting = session({
@@ -28,6 +27,11 @@ test("a waiting session is a card and not also a row", () => {
   expect(shown).toContain("Needs the network");
   expect(shown.match(/Push the tag/g)).toHaveLength(1);
   expect(shown.match(/Fix the timetable/g)).toHaveLength(1);
+});
+
+test("a reply that the user has not seen is marked", () => {
+  expect(text(markup(session({ id: "unread" })))).toContain("New reply");
+  expect(text(markup(session({ id: "seen" })))).not.toContain("New reply");
 });
 
 test("the options are the agent's own, in the same order for every agent", () => {
@@ -44,6 +48,7 @@ test("the options are the agent's own, in the same order for every agent", () =>
     text(label ?? ""),
   );
   expect(labels).toEqual([
+    "Fix the timetable",
     "Allow once",
     "Deny",
     "Deny and stop",

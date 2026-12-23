@@ -6,7 +6,13 @@ import { useNow } from "../use-now";
 const HEAD = "border-line border-b px-3 py-2.5 font-medium text-[13px] text-soft";
 const CELL = "border-line px-3 py-3 group-not-last:border-b";
 
-export function SessionTable({ sessions }: { sessions: readonly SessionInfo[] }) {
+interface Props {
+  sessions: readonly SessionInfo[];
+  unread: ReadonlySet<string>;
+  onOpen(session: string): void;
+}
+
+export function SessionTable({ sessions, unread, onOpen }: Props) {
   const now = useNow();
   return (
     <table className="w-full table-fixed border-separate border-spacing-0 overflow-clip rounded-xl border border-line bg-card">
@@ -31,25 +37,46 @@ export function SessionTable({ sessions }: { sessions: readonly SessionInfo[] })
       </thead>
       <tbody>
         {sessions.map((session) => (
-          <Row key={session.id} session={session} now={now} />
+          <Row
+            key={session.id}
+            session={session}
+            isUnread={unread.has(session.id)}
+            now={now}
+            onOpen={onOpen}
+          />
         ))}
       </tbody>
     </table>
   );
 }
 
-function Row({ session, now }: { session: SessionInfo; now: number }) {
-  const more = detail(session);
-  const color = session.state.type === "failed" ? "text-problem" : "text-soft";
+interface RowProps {
+  session: SessionInfo;
+  isUnread: boolean;
+  now: number;
+  onOpen(session: string): void;
+}
+
+function Row({ session, isUnread, now, onOpen }: RowProps) {
+  const more = isUnread ? "New reply" : detail(session);
+  const color = isUnread
+    ? "text-working"
+    : session.state.type === "failed"
+      ? "text-problem"
+      : "text-soft";
   return (
-    <tr className="group">
+    <tr className="group relative hover:bg-raised">
       <th scope="row" className={`${CELL} pl-5 text-start font-normal`}>
-        <div className="truncate font-semibold">{title(session)}</div>
-        {more && (
-          <div className={`truncate text-[13px] ${color}`} title={more}>
-            {more}
-          </div>
-        )}
+        <button
+          type="button"
+          // The whole row can be clicked.
+          className="block max-w-full truncate font-semibold after:absolute after:inset-0"
+          title={more ?? undefined}
+          onClick={() => onOpen(session.id)}
+        >
+          {title(session)}
+        </button>
+        {more && <div className={`truncate text-[13px] ${color}`}>{more}</div>}
       </th>
       <td className={CELL}>
         <StateMark state={session.state} />

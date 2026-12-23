@@ -210,10 +210,8 @@ fn claude_question() {
 ready: Subscription
 turn started
 login: Subscription
-AskUserQuestion: AskUserQuestion
 question: Do you prefer Red or Blue? ["Red", "Blue"]
 request resolved
-tool ended: Succeeded
 text: Blue.
 turn ended: Completed
 "#;

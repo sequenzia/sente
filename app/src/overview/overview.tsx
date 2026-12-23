@@ -1,24 +1,22 @@
-import { type FocusEvent, useLayoutEffect, useState } from "react";
 import type { Reply, Request, SessionInfo } from "../daemon/api";
+import { cardKey } from "../requests/cards";
+import { RequestCard } from "../requests/request-card";
+import { useCards } from "../requests/use-cards";
 import { inOrder } from "../sessions";
-import { arrange, cardKey } from "./cards";
-import { RequestCard } from "./request-card";
 import { SessionTable } from "./session-table";
 
 interface Props {
   sessions: readonly SessionInfo[];
+  /** The sessions with a reply that the user has not seen. */
+  unread: ReadonlySet<string>;
+  onOpen(session: string): void;
   request(request: Request): Promise<Reply>;
 }
 
-export function Overview({ sessions, request }: Props) {
-  const [isPointed, setPointed] = useState(false);
-  const [isFocused, setFocused] = useState(false);
-  const hold = isPointed || isFocused;
-  const [cards, setCards] = useState(() => arrange([], sessions, false));
-  useLayoutEffect(() => setCards((cards) => arrange(cards, sessions, hold)), [sessions, hold]);
-
+export function Overview({ sessions, unread, onOpen, request }: Props) {
+  const { cards, area } = useCards(sessions);
   const onCards = new Set(cards.map(({ session }) => session.id));
-  const others = inOrder(sessions).filter(({ id }) => !onCards.has(id));
+  const others = inOrder(sessions, unread).filter(({ id }) => !onCards.has(id));
   const waiting = sessions.filter((session) => session.waiting.length > 0).length;
   return (
     <main className="min-h-0 flex-1 overflow-y-auto">
@@ -37,28 +35,19 @@ export function Overview({ sessions, request }: Props) {
           </div>
         )}
         {cards.length > 0 && (
-          // biome-ignore lint/a11y/noStaticElementInteractions: only notices when the user is about to answer
           <div
             className="grid grid-cols-[repeat(auto-fit,minmax(min(420px,100%),1fr))] items-start gap-4"
-            onPointerEnter={() => setPointed(true)}
-            onPointerLeave={() => setPointed(false)}
-            onFocus={(event) => setFocused(event.target.matches(":focus-visible"))}
-            onBlur={(event) => setFocused(isInside(event))}
+            {...area}
           >
             {cards.map((card) => (
-              <RequestCard key={cardKey(card)} card={card} request={request} />
+              <RequestCard key={cardKey(card)} card={card} request={request} onOpen={onOpen} />
             ))}
           </div>
         )}
-        {others.length > 0 && <SessionTable sessions={others} />}
+        {others.length > 0 && <SessionTable sessions={others} unread={unread} onOpen={onOpen} />}
       </div>
     </main>
   );
-}
-
-/** Whether the focus only moves to another place in the same element. */
-function isInside(event: FocusEvent): boolean {
-  return event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== null;
 }
 
 function NoSessions() {

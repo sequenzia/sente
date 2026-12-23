@@ -1,16 +1,26 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { Button } from "./button";
+import { Chat } from "./chat/chat";
+import { SessionList } from "./chat/session-list";
+import type { Request } from "./daemon/api";
 import type { Daemon, Status } from "./daemon/connection";
 import { Overview } from "./overview/overview";
 import { PlanUsage } from "./plan-usage";
 
 export function App({ daemon }: { daemon: Daemon }) {
-  const { status, sessions, usage } = useSyncExternalStore(daemon.subscribe, daemon.snapshot);
+  const { status, sessions, usage, chat, unread } = useSyncExternalStore(
+    daemon.subscribe,
+    daemon.snapshot,
+  );
+  const [drafts] = useState(() => new Map<string, string>());
+  const request = useCallback((request: Request) => daemon.request(request), [daemon]);
+  const onOpen = useCallback((session: string | null) => daemon.open(session), [daemon]);
   const isEmpty = sessions.length === 0;
+  const open = chat && sessions.find(({ id }) => id === chat.session);
   return (
     <div className="flex h-screen flex-col">
       <header className="flex flex-none flex-wrap items-center gap-x-6 gap-y-3 border-line border-b px-6 py-3">
-        <Wordmark />
+        <Wordmark onClick={() => onOpen(null)} />
         <PlanUsage usage={usage} />
       </header>
       {status.type !== "connected" && (
@@ -19,22 +29,34 @@ export function App({ daemon }: { daemon: Daemon }) {
       {(status.type === "connected" || !isEmpty) && (
         // Dimmed while it can be out of date.
         <div className={`flex min-h-0 flex-1 ${status.type === "failed" ? "opacity-50" : ""}`}>
-          <Overview sessions={sessions} request={(request) => daemon.request(request)} />
+          {open ? (
+            <>
+              <SessionList sessions={sessions} unread={unread} current={open.id} onOpen={onOpen} />
+              <Chat key={open.id} session={open} chat={chat} drafts={drafts} request={request} />
+            </>
+          ) : (
+            <Overview sessions={sessions} unread={unread} onOpen={onOpen} request={request} />
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function Wordmark() {
+function Wordmark({ onClick }: { onClick(): void }) {
   return (
-    <div className="flex items-center gap-2 font-semibold text-base">
+    <button
+      type="button"
+      aria-label="Sente, all sessions"
+      className="flex items-center gap-2 font-semibold text-base"
+      onClick={onClick}
+    >
       <svg width="26" height="16" viewBox="0 0 26 16" aria-hidden="true">
         <circle cx="17.5" cy="8" r="6.75" fill="none" stroke="currentColor" strokeWidth="1.5" />
         <circle cx="8" cy="8" r="7.5" fill="currentColor" />
       </svg>
       Sente
-    </div>
+    </button>
   );
 }
 
