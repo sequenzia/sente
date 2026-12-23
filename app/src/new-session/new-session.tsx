@@ -103,7 +103,8 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
             {isBrowsing ? (
               <FolderPicker host={LOCAL_HOST} request={request} onChoose={choose} />
             ) : (
-              <div className="-mx-1 min-h-0 flex-1 space-y-1.5 overflow-y-auto p-1">
+              // Only as tall as its content, so that the button below is always next to it.
+              <div className="-m-1 min-h-0 space-y-1.5 overflow-y-auto p-1">
                 {recent.map((project) => (
                   <Option
                     key={`${project.host} ${project.path}`}
@@ -118,7 +119,7 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
             )}
             {recent.length > 0 && (
               <Button
-                look="quiet"
+                look={isBrowsing ? "quiet" : "plain"}
                 onClick={() => {
                   choose(isBrowsing ? (recent[0] ?? null) : null);
                   setBrowsing(!isBrowsing);

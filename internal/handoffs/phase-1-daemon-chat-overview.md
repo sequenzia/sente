@@ -289,6 +289,10 @@ Step 12, on 2026-12-23, with Claude Code 2.1.357 (`haiku`) and Codex 0.180.0 (`g
 
 **Not tested:** a real usage limit, logging in as another user, logging out or restarting the Mac, closing the window in full screen, returning by a click in the Dock, and a Claude approval in the app (the user's settings allow almost everything, so a Claude question was used).
 
+## Found in real use
+
+- **"Choose another folder" was easy to overlook** (2026-12-23). With one known repository, it was small gray text below a large gap, so the repository seemed to be fixed. It is now a normal button right below the last repository. We had only looked at the dialog with several repositories.
+
 ## Checks
 
 For each one, first show that the check can fail. In Phase 0, two checks passed at first without testing anything.
