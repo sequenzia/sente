@@ -2,9 +2,9 @@
 
 ## Start here
 
-**The design is agreed.** This file is the design reference. The next step is **Phase 0**, a small Rust command-line program that proves the Claude Code and Codex connections work. To work on it, start from [phase-0-connections.md](phase-0-connections.md). Do not build any real UI until Phase 0 passes.
+**The design is agreed, and Phase 0 is built.** This file is the design reference. Every Phase 0 check that a program can judge passed on Mac on 2026-12-22. The user still has to confirm by eye that a reattached terminal looks right. See [Phase 0 results](#phase-0-results). The next step is a plan for Phase 1, which needs the user's go-ahead.
 
-Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. These tools change weekly, so recheck anything version-specific before relying on it.
+Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 
 ## Goal
 
@@ -40,10 +40,10 @@ Sente is a custom control plane for managing and orchestrating several coding ag
 | Agents work autonomously within limits and ask only when necessary | Decided 2026-12-22 |
 | React with TypeScript for the UI | Decided 2026-12-22 |
 | Rust for the backend | Strong preference |
-| Tauri for the desktop shell | Leaning; Electron is the fallback |
+| Tauri for the desktop shell | Leaning; passed the Phase 0 check on Mac, with xterm.js in WebGL mode. Electron is the fallback |
 | Separate daemon that owns the agents | Suggested |
-| `claude-codes` behind our own adapter | Suggested |
-| herdr-core for terminals | Suggested; needs a trial |
+| `claude-codes` behind our own adapter | Suggested; worked in Phase 0 |
+| herdr-core for terminals | Suggested; passed the Phase 0 checks, apart from the user's look at the display |
 | Overview of all sessions as the home screen | Decided 2026-12-22 |
 | Worktrees in Phase 1 | Decided 2026-12-22 |
 | Orchestration as a client of the daemon, not part of it | Decided 2026-12-22 |
@@ -120,9 +120,9 @@ Agents work without asking inside their limits. Sente uses each agent's own cont
 |---|---|---|
 | Default | `--permission-mode auto` | `workspace-write`, `on-request`, `auto_review` |
 | Who reviews risky actions | A background classifier | A reviewer agent |
-| After repeated blocks | Goes back to prompting | Interrupts the turn |
+| After 3 blocks in a row | Asks us to approve each further action | Ends the turn |
 | Network | Allowed, subject to the classifier | Off by default |
-| Committing in a worktree | Not tested | Blocked by the sandbox, so it needs an approval |
+| Committing in a worktree | Works | Blocked by the sandbox, so it needs an approval |
 
 - The default can be changed per repository and per session. Never default to full access.
 - Set Claude's mode explicitly. `claude -p` starts in Manual mode otherwise.
@@ -213,7 +213,7 @@ Messages (one JSON object per line):
 
 **Worked** against the real Claude Code 2.1.353, sent from a plain Python script with no SDK: `initialize`, `set_permission_mode`, `set_model`, `mcp_status`, `get_context_usage`, `get_settings`, `list_models`, `interrupt`, `reload_skills`, `get_binary_version`. An unknown request returned a clean error.
 
-**Not tested:** a real conversation, a real approval, interrupting a running turn, or resuming, because there was no login. None of it has been tried from Rust.
+**Tested later, in Phase 0:** real conversations, approvals, interrupts and resuming, all from Rust. See [Phase 0 results](#phase-0-results).
 
 ### The `claude-codes` crate
 
@@ -363,11 +363,73 @@ Build one Rust CLI program, on Mac. Also check that it compiles for Windows, so 
 - Control from other devices.
 - Sharing, once the login questions are settled.
 
+## Phase 0 results
+
+Checked on 2026-12-22 on an Apple M4 Pro, with Claude Code 2.1.357, Codex 0.180.0, herdr-core 0.1.23, Tauri 2.13.1 and xterm.js 6.0.0. The models were `haiku` and `gpt-6-luna`.
+
+| Check | Claude Code | Codex |
+|---|---|---|
+| 0a and 0b, checks 1 to 9 | Pass, three full runs in a row | Pass, three full runs in a row |
+| 0c.1 Reattached display, compared by program | Pass | Pass |
+| 0c.1 Reattached display, by eye | Waiting for the user | Waiting for the user |
+| 0c.2 Status arrives | Pass, with the reason it is blocked | Pass, with only the kind of block |
+| 0c.3 A chat continues in a terminal | Pass | Pass |
+| 0c.4 Tauri rendering | Pass with WebGL, fail without | Same page |
+
+One shared event model covers both agents. The automated tests replay recorded sessions through both adapters, and also check that we send exactly what the real agents accepted.
+
+### Needs a decision in Phase 1
+
+- **Codex saves trust for every folder we open.** `thread/start` with write access adds the folder to `~/.codex/config.toml` as trusted, permanently and without asking. Passing a trust level at launch (`-c 'projects={"<repo>"={trust_level="trusted"}}'`) prevents that, but would also override a folder the user marked as untrusted. The probe does this for its own folders. `sente chat` does not yet.
+- **Claude's "allow and remember" can be permanent.** Its suggestions can include a rule saved to the project's local settings. Show this in the label.
+- **The user's own Claude rules still apply.** A broad rule such as allowing all of `Bash` means Manual mode never asks. It also seems to let commands skip the auto mode reviewer. The probe turns these rules off for its approval checks.
+
+### Claude Code
+
+- Each Bash command runs in its own process group, so stopping the agent's group is not enough. We follow the process tree instead.
+- It does not exit when its input closes during a turn. It needed SIGTERM.
+- The auto mode reviewer allows an action the user named in the prompt, and can block the same action when it comes from a file.
+- In the terminal it asks to trust the folder, even if a chat already ran there. "Open in terminal" can land on that question.
+- Command output arrives only when the command ends. Codex streams it.
+
+### Codex
+
+- **An interrupt can leave a command running.** We measured one for 15 seconds after the turn ended. The adapter now lists what is left with `thread/backgroundTerminals/list` and stops it with `terminate`.
+- **Questions arrive in two ways, and the model chooses.** `item/tool/requestUserInput` waits for an answer. More often the questions come inside a normal message, and the turn may continue or end. The adapter answers a running turn with `turn/steer`, and otherwise starts a new turn.
+- After 3 denials in a row it ends the turn as `interrupted`, with no error. The reason is only in `guardianWarning`. We report this as stopped by the agent, not by the user.
+- Its reviewer allows what the user seems to want, including steps in a file the user pointed to. `auto_review.policy` can make it stricter.
+- **Committing in a worktree depends on the model.** The sandbox blocks the commit. The model usually asks for permission and the reviewer allows it, but once it gave up instead. This supports having Sente do the Git writes.
+- `account/read` reports the ChatGPT login even when `OPENAI_API_KEY` is set. We did not test which one a turn would use. We remove the variable and force the ChatGPT login.
+- The first line of a command's output can be missing from the stream. The full output comes at the end.
+- A chat opened in the terminal uses the user's default reasoning effort, not the one set for the chat.
+
+### Terminals
+
+- We compared a viewer that never left with one that reattached, for both agents and for a program that prints colors, emoji and wrapped lines without ever redrawing. No characters differed.
+- **xterm.js needs matching emoji widths.** By default it counts emoji such as 🌊 as one cell, and herdr-core counts two, which breaks line wrapping. The Unicode 11 add-on fixes most of them. Joined emoji such as 👩‍💻 needed a small width rule of our own. The grapheme add-on (0.4.0) did not help.
+- Terminals keep running when the herdr-core server restarts.
+- When the last viewer detaches, the terminal goes back to 200 by 120, although herdr-core's docs say the size is kept.
+- Not tested: remote machines, Windows, and a crash of the process that holds the terminals.
+
+### Tauri rendering
+
+The page had a chat with 300 messages and one streaming in Markdown, next to terminals replaying recorded output. Each figure is from about 6 seconds.
+
+| Scene | WebGL, two runs | DOM, one run |
+|---|---|---|
+| Chat only | 60 fps, 0% dropped | 60 fps, 0% dropped |
+| Chat and 4 busy terminals | 60 fps, 2% to 3% dropped, less once warmed up | 40 fps, 29% dropped |
+| The same, while scrolling the chat | 60 fps, 0% dropped | 39 fps, 36% dropped |
+| Chat and 8 busy terminals | 60 fps, under 1% dropped | 23 fps, 64% dropped |
+
+- Use the WebGL add-on for every visible terminal. Browsers limit how many WebGL views a page can have, so release the hidden ones. We tested 8.
+- This measures the page's own frames, up to 60 a second. It was run on one fast Mac.
+
 ## Open questions
 
-1. Is herdr-core stable enough to depend on? Phase 0 should answer this.
+1. Is herdr-core stable enough to depend on? It passed every Phase 0 check on Mac in version 0.1.23, but that was one evening of use. Its API is still a preview, so keep the version pinned.
 2. How will new Claude Code and Codex versions be tested and adopted?
-3. When Claude's auto mode blocks an action in chat mode, does the request reach Sente? The docs do not say. Phase 0 should answer this.
+3. **Answered.** When Claude's auto mode blocks an action in chat mode, does the request reach Sente? A single block is only reported to us (`system/permission_denied`). After 3 in a row, each further action arrives as a normal approval request. The limit of 20 in total was not tested.
 4. Will unattended runs need an API key instead of a subscription? Settle this before Phase 4.
 5. Can Sente be shared under both companies' login rules? Settle this before sharing.
 

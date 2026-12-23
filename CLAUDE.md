@@ -6,24 +6,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**There is no code yet.** The repository holds the design and the plan for the first phase:
-- `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, phases and open questions.
-- `internal/handoffs/phase-0-connections.md`: how to do Phase 0, the current step.
+**Phase 0 is built:** a command-line program that drives both agents. There is no daemon, database or UI yet.
+- `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
+- `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 
 Read the relevant handoff before starting work. Topics marked "Decided" are settled. Raise it with the user if results contradict one. Each phase needs the user's go-ahead.
 
 ## Commands
-
-These apply once Phase 0 creates the Cargo workspace. Update this section when it exists.
 
 ```sh
 cargo test                                      # all tests
 cargo test <name>                               # tests whose name contains <name>
 cargo clippy
 cargo check --target x86_64-pc-windows-msvc     # Windows portability; there is no CI yet
+
+cargo run -- probe claude                       # nine checks against the real agent; also: probe codex
+cargo run -- probe codex --only 3,4 --record <folder>
+cargo run -- chat claude --mode ask             # try a session by hand
 ```
 
-`sente probe claude` and `sente probe codex` (planned) run real agents and spend the user's plan usage. They are not part of `cargo test`.
+`probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent.
 
 ## Architecture
 
@@ -38,7 +40,9 @@ Daemon (Rust): owns agent processes, sessions, numbered event log, files, Git
         '-- terminals        -> herdr-core, or portable-pty as the fallback
 ```
 
-Planned layout: `core` (events, adapters, no UI code), `daemon`, `cli`, `app`. Phase 0 creates only `crates/core` and `crates/cli`.
+Planned layout: `core` (events, adapters, no UI code), `daemon`, `cli`, `app`. Only `crates/core` and `crates/cli` exist.
+
+In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
 Rules that shape most changes:
 - **Every client uses the same protocol.** Nothing is possible only from the UI, and orchestration is a client of the daemon, not part of it.
@@ -56,7 +60,8 @@ Rules that shape most changes:
 - When Sente or a probe launches an agent, clean its environment first. A `claude` started from inside a Claude Code session inherits that session's ID and messaging token. The Phase 0 handoff lists the variables.
 - Do not use `claude --bare`. It ignores the subscription login.
 - Test agents only in throwaway repositories, and test herdr-core only in a separate `HC_SESSION`.
-- Remove account details from recorded sessions before saving them as test fixtures.
+- Remove account details from recorded sessions before saving them as test fixtures. `probe --record` does this, but read a new recording before adding it to `crates/core/tests/recordings`.
+- Codex saves every folder it opens as trusted in `~/.codex/config.toml`. Tests must pass their own trust level, as the probe does.
 - Claude Code, Codex and the crates that wrap them change weekly. Recheck version-specific behavior against the installed version.
 
 ## Splitting work on this repo into sessions
