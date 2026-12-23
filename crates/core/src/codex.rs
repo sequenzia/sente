@@ -1,0 +1,833 @@
+//! Codex, through `codex app-server` with JSON-RPC lines on stdin and stdout.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail, ensure};
+use codex_codes::{AppServerBuilder, JsonRpcMessage, RequestId};
+use serde_json::{Map, Value, json};
+use tokio::process::Command;
+
+use crate::claude::choices;
+use crate::environment::Login;
+use crate::event::{
+    Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, PlanUsage,
+    Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
+};
+use crate::protocol::{Mode, Protocol, StartOptions, Step, list, text};
+
+/// JSON-RPC's code for a method the receiver does not have.
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// Requests we send whose response matters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Initialize,
+    ReadAccount,
+    ListModels,
+    OpenThread,
+    StartTurn,
+    Steer,
+    Interrupt,
+    ListTerminals,
+    TerminateTerminal,
+}
+
+/// A request waiting for an answer from the user.
+enum Pending {
+    /// Codex waits for a response with this ID.
+    Request(RequestId),
+    /// Codex asked in a message, with these questions, and may have carried on or ended the turn.
+    Message(Vec<Question>),
+}
+
+#[derive(Default)]
+enum Turn {
+    #[default]
+    None,
+    /// Requested, but Codex has not given it an ID yet.
+    Starting {
+        interrupt: bool,
+    },
+    Running {
+        id: String,
+    },
+}
+
+pub struct Codex {
+    options: StartOptions,
+    calls: HashMap<i64, Call>,
+    next_id: i64,
+    version: String,
+    account: Option<Value>,
+    models: Option<Vec<String>>,
+    /// Empty until Codex has opened the thread.
+    thread: String,
+    /// The model Codex chose, which Plan mode has to repeat.
+    model: String,
+    turn: Turn,
+    /// Whether we asked for the current turn to stop.
+    stop_requested: bool,
+    /// The latest message from Codex's reviewer. It is the only place that says why Codex stopped
+    /// a turn by itself.
+    reviewer_message: String,
+    /// Tools started in the current turn that have not finished.
+    open_tools: HashSet<String>,
+    /// Commands left running by an interrupted turn.
+    abandoned: HashSet<String>,
+    pending: HashMap<String, Pending>,
+    /// An answer sent to the running turn, kept until Codex confirms it arrived in time.
+    steering: Option<String>,
+    /// An answer that arrived too late, to be sent as the next prompt.
+    late_answer: Option<String>,
+}
+
+impl Codex {
+    pub fn new(options: StartOptions) -> Self {
+        Self {
+            options,
+            calls: HashMap::new(),
+            next_id: 0,
+            version: String::new(),
+            account: None,
+            models: None,
+            thread: String::new(),
+            model: String::new(),
+            turn: Turn::None,
+            stop_requested: false,
+            reviewer_message: String::new(),
+            open_tools: HashSet::new(),
+            abandoned: HashSet::new(),
+            pending: HashMap::new(),
+            steering: None,
+            late_answer: None,
+        }
+    }
+
+    fn call(&mut self, step: &mut Step, call: Call, params: Value) {
+        self.next_id += 1;
+        self.calls.insert(self.next_id, call);
+        let method = match call {
+            Call::Initialize => "initialize",
+            Call::ReadAccount => "account/read",
+            Call::ListModels => "model/list",
+            Call::OpenThread if self.options.resume.is_some() => "thread/resume",
+            Call::OpenThread => "thread/start",
+            Call::StartTurn => "turn/start",
+            Call::Steer => "turn/steer",
+            Call::Interrupt => "turn/interrupt",
+            Call::ListTerminals => "thread/backgroundTerminals/list",
+            Call::TerminateTerminal => "thread/backgroundTerminals/terminate",
+        };
+        step.reply(&json!({"id": self.next_id, "method": method, "params": params}));
+    }
+
+    fn thread_params(&self) -> Value {
+        let mut params = json!({
+            "cwd": self.options.cwd,
+            "sandbox": "workspace-write",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": match self.options.mode {
+                Mode::Auto => "auto_review",
+                Mode::Ask | Mode::Plan => "user",
+            },
+        });
+        if let Some(model) = &self.options.model {
+            params["model"] = model.as_str().into();
+        }
+        if let Some(id) = &self.options.resume {
+            params["threadId"] = id.as_str().into();
+            params["excludeTurns"] = true.into();
+        }
+        params
+    }
+
+    fn receive_response(&mut self, raw: &Arc<str>, id: &RequestId, result: &Value) -> Step {
+        let RequestId::Integer(id) = id else {
+            return other(raw, "response");
+        };
+        let mut step = Step::default();
+        match self.calls.remove(id) {
+            Some(Call::Initialize) => {
+                self.version = version(text(result, "/userAgent"));
+                step.reply(&json!({"method": "initialized"}));
+                self.call(&mut step, Call::ReadAccount, json!({}));
+                self.call(&mut step, Call::ListModels, json!({}));
+                let params = self.thread_params();
+                self.call(&mut step, Call::OpenThread, params);
+            }
+            Some(Call::ReadAccount) => {
+                self.account = Some(result["account"].clone());
+                self.ready(&mut step, raw);
+            }
+            Some(Call::ListModels) => {
+                let models = list(result, "/data").iter();
+                self.models = Some(models.map(|model| text(model, "/id").to_owned()).collect());
+                self.ready(&mut step, raw);
+            }
+            Some(Call::OpenThread) => {
+                self.thread = text(result, "/thread/id").to_owned();
+                self.model = text(result, "/model").to_owned();
+                self.ready(&mut step, raw);
+            }
+            Some(Call::StartTurn) => {
+                let id = text(result, "/turn/id").to_owned();
+                self.turn_has_id(&mut step, id);
+            }
+            Some(Call::ListTerminals) => {
+                for terminal in list(result, "/data") {
+                    if self.abandoned.contains(text(terminal, "/itemId")) {
+                        let params =
+                            json!({"threadId": self.thread, "processId": terminal["processId"]});
+                        self.call(&mut step, Call::TerminateTerminal, params);
+                    }
+                }
+            }
+            Some(Call::Steer) => self.steering = None,
+            Some(Call::Interrupt | Call::TerminateTerminal) | None => {}
+        }
+        if step.events.is_empty() {
+            step.events = other(raw, "response").events;
+        }
+        step
+    }
+
+    /// Reports that the session is ready once the last of three answers is in. They arrive in any
+    /// order.
+    fn ready(&self, step: &mut Step, raw: &Arc<str>) {
+        let (Some(account), Some(models)) = (&self.account, &self.models) else {
+            return;
+        };
+        if self.thread.is_empty() {
+            return;
+        }
+        step.push(
+            raw,
+            EventKind::Ready(Ready {
+                native_id: self.thread.clone(),
+                version: self.version.clone(),
+                login: login(text(account, "/type")),
+                plan: account["planType"].as_str().map(str::to_owned),
+                models: models.clone(),
+            }),
+        );
+    }
+
+    fn receive_error(&mut self, raw: &Arc<str>, id: &RequestId, message: &str) -> Step {
+        let call = match id {
+            RequestId::Integer(id) => self.calls.remove(id),
+            RequestId::String(_) => None,
+        };
+        let message = message.to_owned();
+        if call == Some(Call::StartTurn) {
+            self.turn = Turn::None;
+            return Step::event(raw, EventKind::TurnEnded(TurnOutcome::Failed { message }));
+        }
+        if call == Some(Call::Steer) {
+            self.late_answer = self.steering.take();
+            let mut step = other(raw, "error");
+            self.send_late_answer(&mut step);
+            return step;
+        }
+        // The turn or command had already ended by itself.
+        if matches!(call, Some(Call::Interrupt | Call::TerminateTerminal)) {
+            return other(raw, "error");
+        }
+        Step::event(
+            raw,
+            EventKind::Error {
+                message,
+                will_retry: false,
+            },
+        )
+    }
+
+    /// Starts a turn with an answer that missed the previous one, once that turn is over.
+    fn send_late_answer(&mut self, step: &mut Step) {
+        if matches!(self.turn, Turn::None)
+            && let Some(answer) = self.late_answer.take()
+        {
+            self.start_turn(step, &answer);
+        }
+    }
+
+    fn start_turn(&mut self, step: &mut Step, text: &str) {
+        self.turn = Turn::Starting { interrupt: false };
+        self.stop_requested = false;
+        self.reviewer_message.clear();
+
+        let mut params = json!({
+            "threadId": self.thread,
+            "input": [{"type": "text", "text": text}],
+        });
+        if let Some(effort) = &self.options.effort {
+            params["effort"] = effort.as_str().into();
+        }
+        if self.options.mode == Mode::Plan {
+            params["collaborationMode"] = json!({
+                "mode": "plan",
+                "settings": {
+                    "model": self.model,
+                    "reasoning_effort": self.options.effort,
+                    "developer_instructions": null,
+                },
+            });
+        }
+        self.call(step, Call::StartTurn, params);
+    }
+
+    fn turn_has_id(&mut self, step: &mut Step, id: String) {
+        if let Turn::Starting { interrupt } = self.turn {
+            self.turn = Turn::Running { id: id.clone() };
+            if interrupt {
+                self.interrupt_turn(step, &id);
+            }
+        }
+    }
+
+    fn interrupt_turn(&mut self, step: &mut Step, id: &str) {
+        let params = json!({"threadId": self.thread, "turnId": id});
+        self.call(step, Call::Interrupt, params);
+    }
+
+    fn receive_request(
+        &mut self,
+        raw: &Arc<str>,
+        id: RequestId,
+        method: &str,
+        params: &Value,
+    ) -> Step {
+        let request = id.to_string();
+        let options = match method {
+            "item/commandExecution/requestApproval" => {
+                command_options(list(params, "/availableDecisions"))
+            }
+            "item/fileChange/requestApproval" => file_change_options(),
+            "item/permissions/requestApproval" => permission_options(&params["permissions"]),
+            "item/tool/requestUserInput" => {
+                self.pending.insert(request.clone(), Pending::Request(id));
+                return Step::event(
+                    raw,
+                    EventKind::QuestionsAsked {
+                        request,
+                        questions: list(params, "/questions").iter().map(question).collect(),
+                    },
+                );
+            }
+            _ => {
+                let mut step = Step::event(
+                    raw,
+                    EventKind::Error {
+                        message: format!("Codex sent an unsupported request: {method}"),
+                        will_retry: false,
+                    },
+                );
+                step.reply(&json!({
+                    "id": id,
+                    "error": {"code": METHOD_NOT_FOUND, "message": "not supported"},
+                }));
+                return step;
+            }
+        };
+        self.pending.insert(request.clone(), Pending::Request(id));
+        Step::event(
+            raw,
+            EventKind::ApprovalRequested(Approval {
+                request,
+                summary: match text(params, "/command") {
+                    "" => method.split('/').nth(1).unwrap_or(method).to_owned(),
+                    command => command.to_owned(),
+                },
+                reason: params["reason"].as_str().map(str::to_owned),
+                options,
+            }),
+        )
+    }
+
+    fn receive_notification(&mut self, raw: &Arc<str>, method: &str, params: &Value) -> Step {
+        // One app-server also reports the threads of its subagents.
+        let thread = text(params, "/threadId");
+        if !thread.is_empty() && thread != self.thread {
+            return other(raw, "subagent");
+        }
+        let kind = match method {
+            "turn/started" => {
+                let mut step = Step::event(raw, EventKind::TurnStarted);
+                self.turn_has_id(&mut step, text(params, "/turn/id").to_owned());
+                return step;
+            }
+            "turn/completed" => return self.receive_turn_completed(raw, params),
+            "item/started" => return self.receive_item_started(raw, &params["item"]),
+            "item/completed" => return self.receive_item_completed(raw, &params["item"]),
+            "guardianWarning" => {
+                text(params, "/message").clone_into(&mut self.reviewer_message);
+                return other(raw, method);
+            }
+            "item/agentMessage/delta" => EventKind::TextDelta {
+                item: text(params, "/itemId").to_owned(),
+                text: text(params, "/delta").to_owned(),
+            },
+            "item/commandExecution/outputDelta" => EventKind::ToolOutput {
+                id: text(params, "/itemId").to_owned(),
+                text: text(params, "/delta").to_owned(),
+            },
+            "item/autoApprovalReview/completed" => EventKind::ActionReviewed {
+                tool: params["targetItemId"].as_str().map(str::to_owned),
+                allowed: text(params, "/review/status") == "approved",
+                reason: text(params, "/review/rationale").to_owned(),
+            },
+            "serverRequest/resolved" => {
+                let request = match &params["requestId"] {
+                    Value::String(id) => id.clone(),
+                    id => id.to_string(),
+                };
+                self.pending.remove(&request);
+                EventKind::RequestResolved { request }
+            }
+            "account/updated" => EventKind::Login(login(text(params, "/authMode"))),
+            "account/rateLimits/updated" => plan_usage(&params["rateLimits"]),
+            "error" => EventKind::Error {
+                message: text(params, "/error/message").to_owned(),
+                will_retry: params["willRetry"] == true,
+            },
+            name => EventKind::Other {
+                name: name.to_owned(),
+            },
+        };
+        Step::event(raw, kind)
+    }
+
+    fn receive_turn_completed(&mut self, raw: &Arc<str>, params: &Value) -> Step {
+        self.turn = Turn::None;
+        let open_tools: Vec<String> = self.open_tools.drain().collect();
+        let mut step = Step::default();
+        let outcome = match text(params, "/turn/status") {
+            "completed" => TurnOutcome::Completed,
+            "interrupted" => {
+                // Codex leaves the commands it has reported running, and sends nothing about them.
+                for id in &open_tools {
+                    step.push(
+                        raw,
+                        EventKind::ToolFinished {
+                            id: id.clone(),
+                            outcome: ToolOutcome::Interrupted,
+                            output: String::new(),
+                        },
+                    );
+                }
+                if !open_tools.is_empty() {
+                    self.abandoned.extend(open_tools);
+                    let params = json!({"threadId": self.thread});
+                    self.call(&mut step, Call::ListTerminals, params);
+                }
+                if self.stop_requested {
+                    TurnOutcome::Interrupted
+                } else {
+                    TurnOutcome::StoppedByAgent {
+                        reason: std::mem::take(&mut self.reviewer_message),
+                    }
+                }
+            }
+            status => TurnOutcome::Failed {
+                message: match text(params, "/turn/error/message") {
+                    "" => status.to_owned(),
+                    message => message.to_owned(),
+                },
+            },
+        };
+        step.push(raw, EventKind::TurnEnded(outcome));
+        if self.stop_requested {
+            self.late_answer = None;
+        }
+        self.send_late_answer(&mut step);
+        step
+    }
+
+    fn receive_agent_message(&mut self, raw: &Arc<str>, item: &Value) -> Step {
+        let id = text(item, "/id").to_owned();
+        let questions = list(item, "/questions");
+        if questions.is_empty() {
+            let text = text(item, "/text").to_owned();
+            return Step::event(raw, EventKind::Text { item: id, text });
+        }
+        let questions: Vec<_> = questions.iter().map(message_question).collect();
+        self.pending
+            .insert(id.clone(), Pending::Message(questions.clone()));
+        Step::event(
+            raw,
+            EventKind::QuestionsAsked {
+                request: id,
+                questions,
+            },
+        )
+    }
+
+    fn receive_item_started(&mut self, raw: &Arc<str>, item: &Value) -> Step {
+        let Some(summary) = tool_summary(item) else {
+            return other(raw, "item/started");
+        };
+        let id = text(item, "/id").to_owned();
+        self.open_tools.insert(id.clone());
+        Step::event(
+            raw,
+            EventKind::ToolStarted {
+                id,
+                name: text(item, "/type").to_owned(),
+                summary,
+            },
+        )
+    }
+
+    fn receive_item_completed(&mut self, raw: &Arc<str>, item: &Value) -> Step {
+        if text(item, "/type") == "agentMessage" {
+            return self.receive_agent_message(raw, item);
+        }
+        let id = text(item, "/id").to_owned();
+        // The end of an interrupted command has already been reported.
+        if tool_summary(item).is_none() || self.abandoned.remove(&id) {
+            return other(raw, "item/completed");
+        }
+        self.open_tools.remove(&id);
+        Step::event(
+            raw,
+            EventKind::ToolFinished {
+                id,
+                outcome: match text(item, "/status") {
+                    "declined" => ToolOutcome::Denied,
+                    "failed" => ToolOutcome::Failed,
+                    _ => ToolOutcome::Succeeded,
+                },
+                output: text(item, "/aggregatedOutput").to_owned(),
+            },
+        )
+    }
+
+    /// Answers questions that came in a message. The agent only sees text, so with several
+    /// questions each answer repeats its question.
+    fn answer_message(&mut self, questions: &[Question], answers: &[QuestionAnswer]) -> Step {
+        let answer = match answers {
+            [answer] if questions.len() == 1 => answer.answers.join(", "),
+            _ => answers
+                .iter()
+                .map(|answer| format!("{} {}", answer.question, answer.answers.join(", ")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        let mut step = Step::default();
+        if let Turn::Running { id } = &self.turn {
+            let params = json!({
+                "threadId": self.thread,
+                "expectedTurnId": id,
+                "input": [{"type": "text", "text": answer}],
+            });
+            self.steering = Some(answer);
+            self.call(&mut step, Call::Steer, params);
+        } else {
+            self.late_answer = Some(answer);
+            self.send_late_answer(&mut step);
+        }
+        step
+    }
+}
+
+impl Protocol for Codex {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            streams_tool_output: true,
+        }
+    }
+
+    fn command(&self) -> Result<Command> {
+        let mut args = self.options.extra_args.clone();
+        if self.options.login == Login::SubscriptionOnly {
+            args.extend(["--forced-login-method".to_owned(), "chatgpt".to_owned()]);
+        }
+        let command = AppServerBuilder::new()
+            .working_directory(&self.options.cwd)
+            .extra_args(args)
+            .build_command()?;
+        Ok(command)
+    }
+
+    fn open(&mut self) -> Step {
+        let mut step = Step::default();
+        let params = json!({
+            "clientInfo": {
+                "name": "sente",
+                "title": "Sente",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            // Needed for Plan mode and for stopping leftover commands.
+            "capabilities": {"experimentalApi": true},
+        });
+        self.call(&mut step, Call::Initialize, params);
+        step
+    }
+
+    fn receive(&mut self, raw: Arc<str>) -> Step {
+        match serde_json::from_str(&raw) {
+            Ok(JsonRpcMessage::Request(request)) => {
+                let params = request.params.unwrap_or_default();
+                self.receive_request(&raw, request.id, &request.method, &params)
+            }
+            Ok(JsonRpcMessage::Response(response)) => {
+                self.receive_response(&raw, &response.id, &response.result)
+            }
+            Ok(JsonRpcMessage::Error(error)) => {
+                self.receive_error(&raw, &error.id, &error.error.message)
+            }
+            Ok(JsonRpcMessage::Notification(notification)) => {
+                let params = notification.params.unwrap_or_default();
+                self.receive_notification(&raw, &notification.method, &params)
+            }
+            Err(_) => other(&raw, "not JSON-RPC"),
+        }
+    }
+
+    fn prompt(&mut self, text: &str) -> Result<Step> {
+        ensure!(!self.thread.is_empty(), "the session is not ready");
+        ensure!(matches!(self.turn, Turn::None), "a turn is already running");
+        let mut step = Step::default();
+        self.start_turn(&mut step, text);
+
+        // Codex reads the next prompt as the answer to anything it asked in a message.
+        let raw = Arc::from(step.send[0].as_str());
+        self.pending.retain(|request, pending| {
+            let answered = matches!(pending, Pending::Message(_));
+            if answered {
+                let request = request.clone();
+                step.push(&raw, EventKind::RequestResolved { request });
+            }
+            !answered
+        });
+        Ok(step)
+    }
+
+    fn interrupt(&mut self) -> Step {
+        self.stop_requested = true;
+        let mut step = Step::default();
+        match &mut self.turn {
+            Turn::None => {}
+            Turn::Starting { interrupt } => *interrupt = true,
+            Turn::Running { id } => {
+                let id = id.clone();
+                self.interrupt_turn(&mut step, &id);
+            }
+        }
+        step
+    }
+
+    fn answer_approval(&mut self, request: &str, answer: Value) -> Result<Step> {
+        let Some(Pending::Request(id)) = self.pending.remove(request) else {
+            bail!("this approval is already resolved");
+        };
+        // This decision also ends the turn.
+        self.stop_requested |= answer["decision"] == "cancel";
+        let mut step = Step::default();
+        step.reply(&json!({"id": id, "result": answer}));
+        Ok(step)
+    }
+
+    fn answer_questions(&mut self, request: &str, answers: &[QuestionAnswer]) -> Result<Step> {
+        let pending = self
+            .pending
+            .remove(request)
+            .context("this question is already resolved")?;
+        let mut step = Step::default();
+        match pending {
+            Pending::Request(id) => {
+                let answers: Map<String, Value> = answers
+                    .iter()
+                    .map(|answer| (answer.question.clone(), json!({"answers": answer.answers})))
+                    .collect();
+                step.reply(&json!({"id": id, "result": {"answers": answers}}));
+            }
+            Pending::Message(questions) => {
+                step = self.answer_message(&questions, answers);
+                // Codex confirms answers only to requests.
+                if let Some(raw) = step.send.first().map(|line| Arc::from(line.as_str())) {
+                    let request = request.to_owned();
+                    step.push(&raw, EventKind::RequestResolved { request });
+                }
+            }
+        }
+        Ok(step)
+    }
+}
+
+/// Codex lists the decisions that make sense for this command, but leaves out `decline` even
+/// though it accepts it.
+fn command_options(available: &[Value]) -> Vec<ApprovalOption> {
+    let mut options: Vec<_> = available.iter().map(decision_option).collect();
+    if !options
+        .iter()
+        .any(|option| option.kind == ApprovalKind::Deny)
+    {
+        options.push(decision_option(&json!("decline")));
+    }
+    options
+}
+
+fn file_change_options() -> Vec<ApprovalOption> {
+    ["accept", "acceptForSession", "decline", "cancel"]
+        .map(|decision| decision_option(&json!(decision)))
+        .into()
+}
+
+fn decision_option(decision: &Value) -> ApprovalOption {
+    let name = decision
+        .as_str()
+        .or_else(|| decision.as_object()?.keys().next().map(String::as_str))
+        .unwrap_or_default();
+    let (kind, label) = match name {
+        "accept" => (ApprovalKind::AllowOnce, "Allow once".to_owned()),
+        "acceptForSession" => (
+            ApprovalKind::AllowAndRemember,
+            "Allow for this session".to_owned(),
+        ),
+        "acceptWithExecpolicyAmendment" => {
+            let rule: Vec<_> = list(
+                decision,
+                "/acceptWithExecpolicyAmendment/execpolicy_amendment",
+            )
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+            (
+                ApprovalKind::AllowAndRemember,
+                format!("Allow, and always allow `{}`", rule.join(" ")),
+            )
+        }
+        "applyNetworkPolicyAmendment" => {
+            let rule = &decision["applyNetworkPolicyAmendment"]["network_policy_amendment"];
+            let host = text(rule, "/host");
+            if text(rule, "/action") == "allow" {
+                let label = format!("Allow, and always allow {host}");
+                (ApprovalKind::AllowAndRemember, label)
+            } else {
+                (ApprovalKind::Deny, format!("Always block {host}"))
+            }
+        }
+        "cancel" => (ApprovalKind::DenyAndStop, "Deny and stop".to_owned()),
+        _ => (ApprovalKind::Deny, "Deny".to_owned()),
+    };
+    ApprovalOption {
+        kind,
+        label,
+        answer: json!({"decision": decision}),
+    }
+}
+
+fn permission_options(requested: &Value) -> Vec<ApprovalOption> {
+    vec![
+        ApprovalOption {
+            kind: ApprovalKind::AllowOnce,
+            label: "Allow for this turn".to_owned(),
+            answer: json!({"permissions": requested, "scope": "turn"}),
+        },
+        ApprovalOption {
+            kind: ApprovalKind::AllowAndRemember,
+            label: "Allow for this session".to_owned(),
+            answer: json!({"permissions": requested, "scope": "session"}),
+        },
+        ApprovalOption {
+            kind: ApprovalKind::Deny,
+            label: "Deny".to_owned(),
+            answer: json!({"permissions": {}, "scope": "turn"}),
+        },
+    ]
+}
+
+fn question(question: &Value) -> Question {
+    Question {
+        id: text(question, "/id").to_owned(),
+        header: text(question, "/header").to_owned(),
+        text: text(question, "/question").to_owned(),
+        choices: choices(question),
+        multiple: false,
+        free_text: question["isOther"] == true || list(question, "/options").is_empty(),
+        secret: question["isSecret"] == true,
+    }
+}
+
+/// A question that came in a message. It has no ID, so its text is its ID.
+fn message_question(question: &Value) -> Question {
+    let title = text(question, "/title");
+    Question {
+        id: title.to_owned(),
+        header: String::new(),
+        text: title.to_owned(),
+        choices: list(question, "/options")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|label| Choice {
+                label: label.to_owned(),
+                description: String::new(),
+            })
+            .collect(),
+        multiple: false,
+        free_text: true,
+        secret: false,
+    }
+}
+
+/// One line describing a tool call, or `None` if the item is not a tool call.
+fn tool_summary(item: &Value) -> Option<String> {
+    let summary = match text(item, "/type") {
+        "commandExecution" => text(item, "/command").to_owned(),
+        "fileChange" => list(item, "/changes")
+            .iter()
+            .map(|change| text(change, "/path"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        "mcpToolCall" => format!("{}/{}", text(item, "/server"), text(item, "/tool")),
+        "dynamicToolCall" | "collabAgentToolCall" => text(item, "/tool").to_owned(),
+        "webSearch" => text(item, "/query").to_owned(),
+        "imageView" => text(item, "/path").to_owned(),
+        "imageGeneration" => "generate an image".to_owned(),
+        _ => return None,
+    };
+    Some(summary)
+}
+
+fn login(kind: &str) -> LoginKind {
+    match kind {
+        "chatgpt" | "chatgptAuthTokens" => LoginKind::Subscription,
+        "apiKey" | "apikey" => LoginKind::ApiKey,
+        _ => LoginKind::Unknown,
+    }
+}
+
+fn plan_usage(limits: &Value) -> EventKind {
+    EventKind::PlanUsage(PlanUsage {
+        exhausted: limits["rateLimitReachedType"].is_string(),
+        windows: ["primary", "secondary"]
+            .iter()
+            .filter(|name| limits[**name].is_object())
+            .map(|name| UsageWindow {
+                name: (*name).to_owned(),
+                used_percent: limits[*name]["usedPercent"].as_f64().unwrap_or_default(),
+                resets_at: limits[*name]["resetsAt"].as_i64(),
+            })
+            .collect(),
+    })
+}
+
+/// Takes the version from a user agent such as `sente/0.180.0 (Mac OS ...)`.
+fn version(user_agent: &str) -> String {
+    user_agent
+        .split_whitespace()
+        .next()
+        .and_then(|product| product.split_once('/'))
+        .map(|(_, version)| version.to_owned())
+        .unwrap_or_default()
+}
+
+fn other(raw: &Arc<str>, name: &str) -> Step {
+    Step::event(
+        raw,
+        EventKind::Other {
+            name: name.to_owned(),
+        },
+    )
+}

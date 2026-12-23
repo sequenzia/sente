@@ -1,0 +1,201 @@
+//! The event model shared by every agent.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+
+/// Something an agent reported, together with the message it came from.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub kind: EventKind,
+    /// The original message, exactly as sent. One message can produce several events.
+    pub raw: Arc<str>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventKind {
+    /// The session accepts prompts.
+    Ready(Ready),
+    /// The login the agent is really using. Can arrive again if it changes.
+    Login(LoginKind),
+    TurnStarted,
+    TurnEnded(TurnOutcome),
+    /// Part of a reply. `item` matches the [`EventKind::Text`] that will replace it.
+    TextDelta {
+        item: String,
+        text: String,
+    },
+    /// A finished piece of a reply.
+    Text {
+        item: String,
+        text: String,
+    },
+    ToolStarted {
+        id: String,
+        /// The agent's own name for the tool.
+        name: String,
+        /// One line describing the call, such as the command.
+        summary: String,
+    },
+    /// Output from a tool that is still running. The start can be missing, because Codex does not
+    /// send what was printed before it reported the tool.
+    ToolOutput {
+        id: String,
+        text: String,
+    },
+    ToolFinished {
+        id: String,
+        outcome: ToolOutcome,
+        /// The complete output, which replaces any [`EventKind::ToolOutput`].
+        output: String,
+    },
+    /// The agent's own reviewer decided about a risky action without asking the user. Claude
+    /// reports only the actions it blocked.
+    ActionReviewed {
+        tool: Option<String>,
+        allowed: bool,
+        reason: String,
+    },
+    ApprovalRequested(Approval),
+    /// The turn may end while a question is still open. Answering it then starts a new turn.
+    QuestionsAsked {
+        request: String,
+        questions: Vec<Question>,
+    },
+    /// An approval or question no longer needs an answer.
+    RequestResolved {
+        request: String,
+    },
+    PlanUsage(PlanUsage),
+    Error {
+        message: String,
+        will_retry: bool,
+    },
+    /// A message with no shared meaning. `name` is the agent's name for it.
+    Other {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ready {
+    /// The agent's own session ID, used to resume.
+    pub native_id: String,
+    pub version: String,
+    pub login: LoginKind,
+    /// The plan name, if the login is a subscription.
+    pub plan: Option<String>,
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginKind {
+    Subscription,
+    ApiKey,
+    /// Not signed in, or a login this version does not know.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    /// Stopped because we asked.
+    Interrupted,
+    /// Stopped by the agent, for example after its reviewer blocked too many actions.
+    StoppedByAgent {
+        reason: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Succeeded,
+    Failed,
+    /// Refused by the user or by the agent's reviewer.
+    Denied,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Approval {
+    pub request: String,
+    /// One line describing the action, such as the command.
+    pub summary: String,
+    pub reason: Option<String>,
+    /// The answers this agent accepts for this request.
+    pub options: Vec<ApprovalOption>,
+}
+
+impl Approval {
+    pub fn option(&self, kind: ApprovalKind) -> Option<&ApprovalOption> {
+        self.options.iter().find(|option| option.kind == kind)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalOption {
+    pub kind: ApprovalKind,
+    pub label: String,
+    /// The agent's own answer, sent back unchanged.
+    pub answer: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalKind {
+    AllowOnce,
+    /// Allows this and similar actions later, for the session or permanently.
+    AllowAndRemember,
+    Deny,
+    DenyAndStop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub id: String,
+    pub header: String,
+    pub text: String,
+    pub choices: Vec<Choice>,
+    pub multiple: bool,
+    /// Accepts an answer that is not one of the choices.
+    pub free_text: bool,
+    /// The answer should not be shown while typing.
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+
+/// The chosen answers to one question.
+#[derive(Debug, Clone)]
+pub struct QuestionAnswer {
+    pub question: String,
+    pub answers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanUsage {
+    /// The limit is reached, so new turns will fail.
+    pub exhausted: bool,
+    pub windows: Vec<UsageWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageWindow {
+    pub name: String,
+    pub used_percent: f64,
+    /// Unix time in seconds.
+    pub resets_at: Option<i64>,
+}
+
+/// What an agent can do. The UI reads these and never the agent's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Commands report their output while they run.
+    pub streams_tool_output: bool,
+}

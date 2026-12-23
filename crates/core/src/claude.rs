@@ -1,0 +1,508 @@
+//! Claude Code, through `claude --print` with JSON lines on stdin and stdout.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use claude_codes::{ClaudeCliBuilder, ClaudeInput, ControlResponse, PermissionResult};
+use serde_json::{Map, Value, json};
+use tokio::process::Command;
+use uuid::Uuid;
+
+use crate::event::{
+    Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, PlanUsage,
+    Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
+};
+use crate::protocol::{Mode, Protocol, StartOptions, Step, list, text};
+
+const INITIALIZE: &str = "initialize";
+const QUESTION_TOOL: &str = "AskUserQuestion";
+const DENIED: &str = "The user declined this action.";
+
+pub struct Claude {
+    options: StartOptions,
+    session_id: String,
+    running: bool,
+    requests_sent: usize,
+    /// Finished text blocks, used to number them. Claude gives them no ID of their own.
+    text_blocks: usize,
+    login: Option<LoginKind>,
+    /// Approvals and questions waiting for an answer, with the tool input they are about.
+    pending: HashMap<String, Value>,
+}
+
+impl Claude {
+    pub fn new(options: StartOptions) -> Self {
+        let session_id = options
+            .resume
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        Self {
+            options,
+            session_id,
+            running: false,
+            requests_sent: 0,
+            text_blocks: 0,
+            login: None,
+            pending: HashMap::new(),
+        }
+    }
+
+    fn receive_control_response(&mut self, raw: &Arc<str>, message: &Value) -> Step {
+        let request = text(message, "/response/request_id");
+        if text(message, "/response/subtype") == "error" {
+            return Step::event(
+                raw,
+                EventKind::Error {
+                    message: format!("{request}: {}", text(message, "/response/error")),
+                    will_retry: false,
+                },
+            );
+        }
+        if request != INITIALIZE {
+            return other(raw, "control_response");
+        }
+        let response = &message["response"]["response"];
+        let plan = response
+            .pointer("/account/subscriptionType")
+            .and_then(Value::as_str);
+        let login = match response
+            .pointer("/account/apiKeySource")
+            .and_then(Value::as_str)
+        {
+            Some(source) if source != "none" => LoginKind::ApiKey,
+            _ if plan.is_some() => LoginKind::Subscription,
+            _ => LoginKind::Unknown,
+        };
+        Step::event(
+            raw,
+            EventKind::Ready(Ready {
+                native_id: self.session_id.clone(),
+                version: text(response, "/claude_code_version").to_owned(),
+                login,
+                plan: plan.map(str::to_owned),
+                models: list(response, "/models")
+                    .iter()
+                    .map(|model| text(model, "/value").to_owned())
+                    .collect(),
+            }),
+        )
+    }
+
+    fn receive_control_request(&mut self, raw: &Arc<str>, message: &Value) -> Step {
+        let request = text(message, "/request_id").to_owned();
+        let body = &message["request"];
+        let subtype = text(body, "/subtype");
+        if subtype != "can_use_tool" {
+            let mut step = Step::event(
+                raw,
+                EventKind::Error {
+                    message: format!("Claude sent an unsupported request: {subtype}"),
+                    will_retry: false,
+                },
+            );
+            step.reply(&to_value(ClaudeInput::ControlResponse(
+                ControlResponse::error(&request, "not supported"),
+            )));
+            return step;
+        }
+
+        let input = &body["input"];
+        self.pending.insert(request.clone(), input.clone());
+        let tool = text(body, "/tool_name");
+        let kind = if tool == QUESTION_TOOL {
+            EventKind::QuestionsAsked {
+                request,
+                questions: list(input, "/questions").iter().map(question).collect(),
+            }
+        } else {
+            EventKind::ApprovalRequested(Approval {
+                request,
+                summary: summary(tool, input),
+                reason: body
+                    .get("decision_reason")
+                    .or_else(|| body.get("description"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                options: approval_options(input, list(body, "/permission_suggestions")),
+            })
+        };
+        Step::event(raw, kind)
+    }
+
+    fn receive_system(&mut self, raw: &Arc<str>, message: &Value) -> Step {
+        match text(message, "/subtype") {
+            // Sent at the start of every turn, not only the first.
+            "init" => {}
+            "permission_denied" => {
+                return Step::event(
+                    raw,
+                    EventKind::ActionReviewed {
+                        tool: message["tool_use_id"].as_str().map(str::to_owned),
+                        allowed: false,
+                        reason: text(message, "/decision_reason").to_owned(),
+                    },
+                );
+            }
+            subtype => return other(raw, &format!("system/{subtype}")),
+        }
+        let mut step = Step::event(raw, EventKind::TurnStarted);
+        let login = match text(message, "/apiKeySource") {
+            "none" => LoginKind::Subscription,
+            "" => LoginKind::Unknown,
+            _ => LoginKind::ApiKey,
+        };
+        if self.login.replace(login) != Some(login) {
+            step.push(raw, EventKind::Login(login));
+        }
+        step
+    }
+
+    fn receive_stream_event(&self, raw: &Arc<str>, message: &Value) -> Step {
+        if text(message, "/event/delta/type") != "text_delta" {
+            return other(raw, "stream_event");
+        }
+        Step::event(
+            raw,
+            EventKind::TextDelta {
+                item: self.text_item(),
+                text: text(message, "/event/delta/text").to_owned(),
+            },
+        )
+    }
+
+    fn receive_assistant(&mut self, raw: &Arc<str>, message: &Value) -> Step {
+        let mut step = Step::default();
+        for block in list(message, "/message/content") {
+            match text(block, "/type") {
+                "text" => {
+                    let item = self.text_item();
+                    self.text_blocks += 1;
+                    let text = text(block, "/text").to_owned();
+                    step.push(raw, EventKind::Text { item, text });
+                }
+                "tool_use" => {
+                    let name = text(block, "/name");
+                    step.push(
+                        raw,
+                        EventKind::ToolStarted {
+                            id: text(block, "/id").to_owned(),
+                            name: name.to_owned(),
+                            summary: summary(name, &block["input"]),
+                        },
+                    );
+                }
+                kind => step.events.extend(other(raw, kind).events),
+            }
+        }
+        step
+    }
+
+    fn receive_result(&mut self, raw: &Arc<str>, message: &Value) -> Step {
+        self.running = false;
+        let outcome = if text(message, "/terminal_reason").starts_with("aborted") {
+            TurnOutcome::Interrupted
+        } else if message["is_error"] == true {
+            let errors: Vec<_> = list(message, "/errors")
+                .iter()
+                .filter_map(Value::as_str)
+                .chain([text(message, "/result")])
+                .filter(|error| !error.is_empty())
+                .collect();
+            TurnOutcome::Failed {
+                message: errors.join("\n"),
+            }
+        } else {
+            TurnOutcome::Completed
+        };
+        Step::event(raw, EventKind::TurnEnded(outcome))
+    }
+
+    fn text_item(&self) -> String {
+        format!("text-{}", self.text_blocks)
+    }
+
+    fn answer(&mut self, request: &str, answer: Value) -> Step {
+        let reply = to_value(ClaudeInput::ControlResponse(ControlResponse::success(
+            request, answer,
+        )));
+        // Claude does not confirm an answer, so our own reply is the message this event is about.
+        let raw = Arc::from(reply.to_string());
+        let mut step = Step::event(
+            &raw,
+            EventKind::RequestResolved {
+                request: request.to_owned(),
+            },
+        );
+        step.reply(&reply);
+        step
+    }
+}
+
+impl Protocol for Claude {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            streams_tool_output: false,
+        }
+    }
+
+    fn command(&self) -> Result<Command> {
+        let mut builder = ClaudeCliBuilder::new()
+            .working_directory(&self.options.cwd)
+            .include_partial_messages(true)
+            .permission_prompt_tool("stdio");
+        builder = match &self.options.resume {
+            Some(id) => builder.resume(Some(id.clone())),
+            None => builder.session_id(self.session_id.parse()?),
+        };
+        if let Some(model) = &self.options.model {
+            builder = builder.model(model);
+        }
+        let mut command = builder.build_command()?;
+        // The crate has no value for `auto` and still uses the old name for `manual`.
+        command.args([
+            "--permission-mode",
+            match self.options.mode {
+                Mode::Auto => "auto",
+                Mode::Ask => "manual",
+                Mode::Plan => "plan",
+            },
+        ]);
+        if let Some(effort) = &self.options.effort {
+            command.args(["--effort", effort]);
+        }
+        command.args(&self.options.extra_args);
+        Ok(command)
+    }
+
+    fn open(&mut self) -> Step {
+        let mut step = Step::default();
+        step.reply(&json!({
+            "type": "control_request",
+            "request_id": INITIALIZE,
+            "request": {"subtype": "initialize"},
+        }));
+        step
+    }
+
+    fn receive(&mut self, raw: Arc<str>) -> Step {
+        let Ok(message) = serde_json::from_str::<Value>(&raw) else {
+            return other(&raw, "not JSON");
+        };
+        // A subagent's messages are not part of this conversation. Its approvals still are.
+        if message["parent_tool_use_id"].is_string() {
+            return other(&raw, "subagent");
+        }
+        match text(&message, "/type") {
+            "control_response" => self.receive_control_response(&raw, &message),
+            "control_request" => self.receive_control_request(&raw, &message),
+            "control_cancel_request" => {
+                let request = text(&message, "/request_id").to_owned();
+                self.pending.remove(&request);
+                Step::event(&raw, EventKind::RequestResolved { request })
+            }
+            "system" => self.receive_system(&raw, &message),
+            "stream_event" => self.receive_stream_event(&raw, &message),
+            "assistant" => self.receive_assistant(&raw, &message),
+            "user" => tool_results(&raw, &message),
+            "rate_limit_event" => Step::event(&raw, plan_usage(&message["rate_limit_info"])),
+            "result" => self.receive_result(&raw, &message),
+            name => other(&raw, name),
+        }
+    }
+
+    fn prompt(&mut self, text: &str) -> Result<Step> {
+        ensure!(!self.running, "a turn is already running");
+        self.running = true;
+        let mut step = Step::default();
+        step.reply(&to_value(ClaudeInput::user_message_without_session(text)));
+        Ok(step)
+    }
+
+    fn interrupt(&mut self) -> Step {
+        let mut step = Step::default();
+        if self.running {
+            self.requests_sent += 1;
+            let request = format!("interrupt-{}", self.requests_sent);
+            step.reply(&to_value(ClaudeInput::interrupt(request)));
+        }
+        step
+    }
+
+    fn answer_approval(&mut self, request: &str, answer: Value) -> Result<Step> {
+        self.pending
+            .remove(request)
+            .context("this approval is already resolved")?;
+        Ok(self.answer(request, answer))
+    }
+
+    fn answer_questions(&mut self, request: &str, answers: &[QuestionAnswer]) -> Result<Step> {
+        let mut input = self
+            .pending
+            .remove(request)
+            .context("this question is already resolved")?;
+        let answers: Map<String, Value> = answers
+            .iter()
+            .map(|answer| (answer.question.clone(), answer.answers.join(", ").into()))
+            .collect();
+        input["answers"] = answers.into();
+        Ok(self.answer(request, to_value(PermissionResult::allow(input))))
+    }
+}
+
+fn approval_options(input: &Value, suggestions: &[Value]) -> Vec<ApprovalOption> {
+    let mut options = vec![ApprovalOption {
+        kind: ApprovalKind::AllowOnce,
+        label: "Allow once".to_owned(),
+        answer: to_value(PermissionResult::allow(input.clone())),
+    }];
+    if !suggestions.is_empty() {
+        let changes: Vec<_> = suggestions.iter().map(describe_suggestion).collect();
+        options.push(ApprovalOption {
+            kind: ApprovalKind::AllowAndRemember,
+            label: format!("Allow, and {}", changes.join(", ")),
+            answer: to_value(PermissionResult::allow_with_permissions(
+                input.clone(),
+                suggestions.to_vec(),
+            )),
+        });
+    }
+    options.push(ApprovalOption {
+        kind: ApprovalKind::Deny,
+        label: "Deny".to_owned(),
+        answer: to_value(PermissionResult::deny(DENIED)),
+    });
+    options.push(ApprovalOption {
+        kind: ApprovalKind::DenyAndStop,
+        label: "Deny and stop".to_owned(),
+        answer: to_value(PermissionResult::deny_and_interrupt(DENIED)),
+    });
+    options
+}
+
+fn describe_suggestion(suggestion: &Value) -> String {
+    match text(suggestion, "/type") {
+        "addRules" => {
+            let rules: Vec<_> = list(suggestion, "/rules")
+                .iter()
+                .map(|rule| match text(rule, "/ruleContent") {
+                    "" => text(rule, "/toolName").to_owned(),
+                    content => format!("{}({content})", text(rule, "/toolName")),
+                })
+                .collect();
+            format!("always allow {}", rules.join(", "))
+        }
+        "setMode" => format!("switch to {}", text(suggestion, "/mode")),
+        "addDirectories" => {
+            let directories: Vec<_> = list(suggestion, "/directories")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            format!("allow access to {}", directories.join(", "))
+        }
+        other => other.to_owned(),
+    }
+}
+
+/// Claude matches answers by the text of the question, so that is its ID.
+fn question(question: &Value) -> Question {
+    Question {
+        id: text(question, "/question").to_owned(),
+        header: text(question, "/header").to_owned(),
+        text: text(question, "/question").to_owned(),
+        choices: choices(question),
+        multiple: question["multiSelect"] == true,
+        free_text: true,
+        secret: false,
+    }
+}
+
+pub(crate) fn choices(question: &Value) -> Vec<Choice> {
+    list(question, "/options")
+        .iter()
+        .map(|option| Choice {
+            label: text(option, "/label").to_owned(),
+            description: text(option, "/description").to_owned(),
+        })
+        .collect()
+}
+
+fn tool_results(raw: &Arc<str>, message: &Value) -> Step {
+    let mut step = Step::default();
+    for block in list(message, "/message/content") {
+        if text(block, "/type") != "tool_result" {
+            continue;
+        }
+        let id = text(block, "/tool_use_id");
+        let details = list(message, "/tool_result_meta")
+            .iter()
+            .find(|details| text(details, "/id") == id)
+            .unwrap_or(&Value::Null);
+        let outcome = if text(details, "/call_ended") == "stopped_during_run" {
+            ToolOutcome::Interrupted
+        } else if details["non_execution_kind"].is_string() {
+            ToolOutcome::Denied
+        } else if block["is_error"] == true {
+            ToolOutcome::Failed
+        } else {
+            ToolOutcome::Succeeded
+        };
+        let output = match &block["content"] {
+            Value::String(output) => output.clone(),
+            _ => list(block, "/content")
+                .iter()
+                .map(|part| text(part, "/text"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        step.push(
+            raw,
+            EventKind::ToolFinished {
+                id: id.to_owned(),
+                outcome,
+                output,
+            },
+        );
+    }
+    if step.events.is_empty() {
+        return other(raw, "user");
+    }
+    step
+}
+
+fn plan_usage(info: &Value) -> EventKind {
+    let windows = info["unifiedWindows"].as_object();
+    EventKind::PlanUsage(PlanUsage {
+        exhausted: text(info, "/status") == "rejected",
+        windows: windows
+            .into_iter()
+            .flatten()
+            .map(|(name, window)| UsageWindow {
+                name: name.clone(),
+                used_percent: window["utilization"].as_f64().unwrap_or_default() * 100.0,
+                resets_at: window["resetsAt"].as_i64(),
+            })
+            .collect(),
+    })
+}
+
+fn summary(tool: &str, input: &Value) -> String {
+    ["command", "file_path", "path", "pattern", "url", "query"]
+        .iter()
+        .find_map(|key| input[*key].as_str())
+        .unwrap_or(tool)
+        .to_owned()
+}
+
+fn other(raw: &Arc<str>, name: &str) -> Step {
+    Step::event(
+        raw,
+        EventKind::Other {
+            name: name.to_owned(),
+        },
+    )
+}
+
+fn to_value(message: impl serde::Serialize) -> Value {
+    serde_json::to_value(message).expect("protocol messages always convert to JSON")
+}
