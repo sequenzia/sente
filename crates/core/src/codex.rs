@@ -1,6 +1,7 @@
 //! Codex, through `codex app-server` with JSON-RPC lines on stdin and stdout.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -8,13 +9,13 @@ use codex_codes::{AppServerBuilder, JsonRpcMessage, RequestId};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
+use crate::adapter::{Adapter, Mode, StartOptions, Step, list, new_run, text};
 use crate::claude::choices;
 use crate::environment::Login;
 use crate::event::{
     Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, PlanUsage,
     Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
 };
-use crate::protocol::{Mode, Protocol, StartOptions, Step, list, text};
 
 /// JSON-RPC's code for a method the receiver does not have.
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -25,6 +26,7 @@ enum Call {
     Initialize,
     ReadAccount,
     ListModels,
+    ReadConfig,
     OpenThread,
     StartTurn,
     Steer,
@@ -66,13 +68,17 @@ pub struct Codex {
     /// The model Codex chose, which Plan mode has to repeat.
     model: String,
     turn: Turn,
+    /// Makes the names of requests unique, because Codex counts them from 0 in every process.
+    run: String,
     /// Whether we asked for the current turn to stop.
     stop_requested: bool,
     /// The latest message from Codex's reviewer. It is the only place that says why Codex stopped
     /// a turn by itself.
     reviewer_message: String,
-    /// Tools started in the current turn that have not finished.
-    open_tools: HashSet<String>,
+    /// Tools started in the current turn that have not finished, with their type and summary.
+    open_tools: HashMap<String, (String, String)>,
+    /// Commands still running after the turn that started them, in the order they were left.
+    background: Vec<(String, String)>,
     /// Commands left running by an interrupted turn.
     abandoned: HashSet<String>,
     pending: HashMap<String, Pending>,
@@ -83,6 +89,10 @@ pub struct Codex {
 }
 
 impl Codex {
+    pub const CAPABILITIES: Capabilities = Capabilities {
+        streams_tool_output: true,
+    };
+
     pub fn new(options: StartOptions) -> Self {
         Self {
             options,
@@ -94,9 +104,11 @@ impl Codex {
             thread: String::new(),
             model: String::new(),
             turn: Turn::None,
+            run: new_run(),
             stop_requested: false,
             reviewer_message: String::new(),
-            open_tools: HashSet::new(),
+            open_tools: HashMap::new(),
+            background: Vec::new(),
             abandoned: HashSet::new(),
             pending: HashMap::new(),
             steering: None,
@@ -111,6 +123,7 @@ impl Codex {
             Call::Initialize => "initialize",
             Call::ReadAccount => "account/read",
             Call::ListModels => "model/list",
+            Call::ReadConfig => "config/read",
             Call::OpenThread if self.options.resume.is_some() => "thread/resume",
             Call::OpenThread => "thread/start",
             Call::StartTurn => "turn/start",
@@ -122,7 +135,14 @@ impl Codex {
         step.reply(&json!({"id": self.next_id, "method": method, "params": params}));
     }
 
-    fn thread_params(&self) -> Value {
+    /// What the user's own settings say about this folder.
+    fn trust_level<'a>(&self, projects: &'a Value) -> Option<&'a str> {
+        [&self.options.cwd, &self.options.project]
+            .iter()
+            .find_map(|folder| projects[folder.to_string_lossy().as_ref()]["trust_level"].as_str())
+    }
+
+    fn thread_params(&self, has_trust_level: bool) -> Value {
         let mut params = json!({
             "cwd": self.options.cwd,
             "sandbox": "workspace-write",
@@ -139,6 +159,12 @@ impl Codex {
             params["threadId"] = id.as_str().into();
             params["excludeTurns"] = true.into();
         }
+        // Without a trust level, Codex permanently marks the folder as trusted in the user's
+        // settings. Giving one here keeps it to this session.
+        if !has_trust_level {
+            let project = self.options.project.to_string_lossy();
+            params["config"] = json!({"projects": {project: {"trust_level": "trusted"}}});
+        }
         params
     }
 
@@ -153,8 +179,8 @@ impl Codex {
                 step.reply(&json!({"method": "initialized"}));
                 self.call(&mut step, Call::ReadAccount, json!({}));
                 self.call(&mut step, Call::ListModels, json!({}));
-                let params = self.thread_params();
-                self.call(&mut step, Call::OpenThread, params);
+                let params = json!({"cwd": self.options.cwd, "excludeOrigins": true});
+                self.call(&mut step, Call::ReadConfig, params);
             }
             Some(Call::ReadAccount) => {
                 self.account = Some(result["account"].clone());
@@ -164,6 +190,17 @@ impl Codex {
                 let models = list(result, "/data").iter();
                 self.models = Some(models.map(|model| text(model, "/id").to_owned()).collect());
                 self.ready(&mut step, raw);
+            }
+            Some(Call::ReadConfig) => {
+                let trust = self.trust_level(&result["config"]["projects"]);
+                if trust == Some("untrusted") {
+                    let message = "Your Codex settings mark this folder as untrusted, so Codex \
+                                   ignores the project's own settings.";
+                    let message = message.to_owned();
+                    step.push(raw, EventKind::Notice { message });
+                }
+                let params = self.thread_params(trust.is_some());
+                self.call(&mut step, Call::OpenThread, params);
             }
             Some(Call::OpenThread) => {
                 self.thread = text(result, "/thread/id").to_owned();
@@ -290,6 +327,10 @@ impl Codex {
         self.call(step, Call::Interrupt, params);
     }
 
+    fn request_name(&self, id: &str) -> String {
+        format!("{}-{id}", self.run)
+    }
+
     fn receive_request(
         &mut self,
         raw: &Arc<str>,
@@ -297,7 +338,7 @@ impl Codex {
         method: &str,
         params: &Value,
     ) -> Step {
-        let request = id.to_string();
+        let request = self.request_name(&id.to_string());
         let options = match method {
             "item/commandExecution/requestApproval" => {
                 command_options(list(params, "/availableDecisions"))
@@ -378,8 +419,8 @@ impl Codex {
             },
             "serverRequest/resolved" => {
                 let request = match &params["requestId"] {
-                    Value::String(id) => id.clone(),
-                    id => id.to_string(),
+                    Value::String(id) => self.request_name(id),
+                    id => self.request_name(&id.to_string()),
                 };
                 self.pending.remove(&request);
                 EventKind::RequestResolved { request }
@@ -392,6 +433,7 @@ impl Codex {
             },
             name => EventKind::Other {
                 name: name.to_owned(),
+                partial: name.ends_with("elta"),
             },
         };
         Step::event(raw, kind)
@@ -399,13 +441,24 @@ impl Codex {
 
     fn receive_turn_completed(&mut self, raw: &Arc<str>, params: &Value) -> Step {
         self.turn = Turn::None;
-        let open_tools: Vec<String> = self.open_tools.drain().collect();
+        let open_tools = std::mem::take(&mut self.open_tools);
         let mut step = Step::default();
         let outcome = match text(params, "/turn/status") {
-            "completed" => TurnOutcome::Completed,
+            "completed" => {
+                let commands: Vec<_> = open_tools
+                    .into_iter()
+                    .filter(|(_, (kind, _))| kind == "commandExecution")
+                    .map(|(id, (_, summary))| (id, summary))
+                    .collect();
+                if !commands.is_empty() {
+                    self.background.extend(commands);
+                    step.push(raw, self.background_commands());
+                }
+                TurnOutcome::Completed
+            }
             "interrupted" => {
                 // Codex leaves the commands it has reported running, and sends nothing about them.
-                for id in &open_tools {
+                for id in open_tools.keys() {
                     step.push(
                         raw,
                         EventKind::ToolFinished {
@@ -416,7 +469,7 @@ impl Codex {
                     );
                 }
                 if !open_tools.is_empty() {
-                    self.abandoned.extend(open_tools);
+                    self.abandoned.extend(open_tools.into_keys());
                     let params = json!({"threadId": self.thread});
                     self.call(&mut step, Call::ListTerminals, params);
                 }
@@ -443,6 +496,16 @@ impl Codex {
         step
     }
 
+    fn background_commands(&self) -> EventKind {
+        EventKind::BackgroundCommands {
+            running: self
+                .background
+                .iter()
+                .map(|(_, summary)| summary.clone())
+                .collect(),
+        }
+    }
+
     fn receive_agent_message(&mut self, raw: &Arc<str>, item: &Value) -> Step {
         let id = text(item, "/id").to_owned();
         let questions = list(item, "/questions");
@@ -467,15 +530,10 @@ impl Codex {
             return other(raw, "item/started");
         };
         let id = text(item, "/id").to_owned();
-        self.open_tools.insert(id.clone());
-        Step::event(
-            raw,
-            EventKind::ToolStarted {
-                id,
-                name: text(item, "/type").to_owned(),
-                summary,
-            },
-        )
+        let name = text(item, "/type").to_owned();
+        self.open_tools
+            .insert(id.clone(), (name.clone(), summary.clone()));
+        Step::event(raw, EventKind::ToolStarted { id, name, summary })
     }
 
     fn receive_item_completed(&mut self, raw: &Arc<str>, item: &Value) -> Step {
@@ -488,7 +546,9 @@ impl Codex {
             return other(raw, "item/completed");
         }
         self.open_tools.remove(&id);
-        Step::event(
+        let left_running = self.background.len();
+        self.background.retain(|(command, _)| *command != id);
+        let mut step = Step::event(
             raw,
             EventKind::ToolFinished {
                 id,
@@ -499,7 +559,11 @@ impl Codex {
                 },
                 output: text(item, "/aggregatedOutput").to_owned(),
             },
-        )
+        );
+        if self.background.len() != left_running {
+            step.push(raw, self.background_commands());
+        }
+        step
     }
 
     /// Answers questions that came in a message. The agent only sees text, so with several
@@ -530,19 +594,14 @@ impl Codex {
     }
 }
 
-impl Protocol for Codex {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            streams_tool_output: true,
-        }
-    }
-
-    fn command(&self) -> Result<Command> {
+impl Adapter for Codex {
+    fn command(&self, program: &Path) -> Result<Command> {
         let mut args = self.options.extra_args.clone();
         if self.options.login == Login::SubscriptionOnly {
             args.extend(["--forced-login-method".to_owned(), "chatgpt".to_owned()]);
         }
         let command = AppServerBuilder::new()
+            .command(program)
             .working_directory(&self.options.cwd)
             .extra_args(args)
             .build_command()?;
@@ -695,17 +754,23 @@ fn decision_option(decision: &Value) -> ApprovalOption {
             .collect();
             (
                 ApprovalKind::AllowAndRemember,
-                format!("Allow, and always allow `{}`", rule.join(" ")),
+                format!(
+                    "Allow, and always allow `{}` permanently in every project",
+                    rule.join(" ")
+                ),
             )
         }
         "applyNetworkPolicyAmendment" => {
             let rule = &decision["applyNetworkPolicyAmendment"]["network_policy_amendment"];
             let host = text(rule, "/host");
             if text(rule, "/action") == "allow" {
-                let label = format!("Allow, and always allow {host}");
+                let label = format!("Allow, and always allow {host} permanently in every project");
                 (ApprovalKind::AllowAndRemember, label)
             } else {
-                (ApprovalKind::Deny, format!("Always block {host}"))
+                (
+                    ApprovalKind::Deny,
+                    format!("Always block {host} permanently in every project"),
+                )
             }
         }
         "cancel" => (ApprovalKind::DenyAndStop, "Deny and stop".to_owned()),
@@ -828,6 +893,7 @@ fn other(raw: &Arc<str>, name: &str) -> Step {
         raw,
         EventKind::Other {
             name: name.to_owned(),
+            partial: false,
         },
     )
 }

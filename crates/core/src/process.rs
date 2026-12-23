@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
@@ -18,6 +19,42 @@ use tree::Tree;
 
 const STDERR_LINES_KEPT: usize = 50;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// A process, identified by its ID and start time together because IDs are reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ProcessId {
+    pub pid: i32,
+    /// Seconds and microseconds.
+    pub started: (u64, u64),
+}
+
+/// Stops processes that were left behind when their owner crashed, and everything they started.
+/// Returns the ones that are still running.
+pub async fn stop_leftovers(processes: &[ProcessId], timeouts: StopTimeouts) -> Vec<String> {
+    let mut tree = Tree::of(processes);
+    for (step, timeout) in [
+        (StopStep::Terminated, timeouts.terminate),
+        (StopStep::Killed, timeouts.kill),
+    ] {
+        if step == StopStep::Killed {
+            tree.kill();
+        } else {
+            tree.terminate();
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            tree.refresh();
+            if tree.is_empty() {
+                return Vec::new();
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+    }
+    tree.names()
+}
 
 /// How long [`AgentProcess::stop`] waits after each step before trying a stronger one.
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +169,12 @@ impl AgentProcess {
         self.tree.children()
     }
 
+    /// The agent and everything seen running under it.
+    pub fn processes(&mut self) -> Vec<ProcessId> {
+        self.tree.refresh();
+        self.tree.processes()
+    }
+
     /// Stops the agent and every process it started. Interrupt a running turn first, because
     /// this does not let the agent finish or record it.
     pub async fn stop(&mut self, timeouts: StopTimeouts) -> Result<StopReport> {
@@ -231,13 +274,11 @@ mod tree {
     use std::ffi::CStr;
     use std::mem::{size_of, zeroed};
 
-    /// Process IDs are reused, so a process is identified by its ID and start time together.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct StartTime(u64, u64);
+    use super::ProcessId;
 
     struct Info {
         parent: i32,
-        started: StartTime,
+        started: (u64, u64),
         name: String,
     }
 
@@ -247,20 +288,47 @@ mod tree {
     /// be traced back to the agent. A child that starts and loses its parent between two calls to
     /// [`Tree::refresh`] is missed.
     pub struct Tree {
-        root: i32,
-        seen: HashMap<i32, (StartTime, String)>,
+        root: Option<i32>,
+        seen: HashMap<i32, ((u64, u64), String)>,
     }
 
     impl Tree {
         pub fn new(pid: u32) -> Self {
-            let mut tree = Self {
-                root: pid as i32,
-                seen: HashMap::new(),
-            };
-            if let Some(info) = info(tree.root) {
-                tree.seen.insert(tree.root, (info.started, info.name));
+            let pid = pid as i32;
+            let root = info(pid).map(|info| (pid, (info.started, info.name)));
+            Self {
+                root: Some(pid),
+                seen: root.into_iter().collect(),
             }
+        }
+
+        /// A tree without an agent, made of whatever is left of `processes`.
+        pub fn of(processes: &[ProcessId]) -> Self {
+            let seen = processes
+                .iter()
+                .map(|process| (process.pid, (process.started, String::new())))
+                .collect();
+            let mut tree = Self { root: None, seen };
+            tree.refresh();
             tree
+        }
+
+        pub fn processes(&self) -> Vec<ProcessId> {
+            let mut processes: Vec<_> = self
+                .seen
+                .iter()
+                .map(|(&pid, &(started, _))| ProcessId { pid, started })
+                .collect();
+            processes.sort();
+            processes
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.seen.is_empty()
+        }
+
+        pub fn names(&self) -> Vec<String> {
+            self.names_except(None)
         }
 
         /// Forgets processes that have ended and adds new children of those still running.
@@ -294,14 +362,18 @@ mod tree {
         }
 
         pub fn children(&self) -> Vec<String> {
-            let mut children: Vec<String> = self
+            self.names_except(self.root)
+        }
+
+        fn names_except(&self, skipped: Option<i32>) -> Vec<String> {
+            let mut names: Vec<String> = self
                 .seen
                 .iter()
-                .filter(|(pid, _)| **pid != self.root)
+                .filter(|(pid, _)| Some(**pid) != skipped)
                 .map(|(pid, (_, name))| format!("{name} ({pid})"))
                 .collect();
-            children.sort();
-            children
+            names.sort();
+            names
         }
 
         pub fn terminate(&self) {
@@ -351,7 +423,7 @@ mod tree {
         let name = unsafe { CStr::from_ptr(raw.pbi_comm.as_ptr()) };
         Some(Info {
             parent: raw.pbi_ppid as i32,
-            started: StartTime(raw.pbi_start_tvsec, raw.pbi_start_tvusec),
+            started: (raw.pbi_start_tvsec, raw.pbi_start_tvusec),
             name: name.to_string_lossy().into_owned(),
         })
     }
@@ -361,11 +433,29 @@ mod tree {
 /// `/proc` (Phase 6) to find its children.
 #[cfg(not(target_os = "macos"))]
 mod tree {
+    use super::ProcessId;
+
     pub struct Tree;
 
     impl Tree {
         pub fn new(_pid: u32) -> Self {
             Self
+        }
+
+        pub fn of(_processes: &[ProcessId]) -> Self {
+            Self
+        }
+
+        pub fn processes(&self) -> Vec<ProcessId> {
+            Vec::new()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            true
+        }
+
+        pub fn names(&self) -> Vec<String> {
+            Vec::new()
         }
 
         pub fn refresh(&mut self) {}

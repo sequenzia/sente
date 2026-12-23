@@ -1,14 +1,19 @@
 mod chat;
 mod probe;
+mod sessions;
 mod turn;
 mod workspace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use sente_core::protocol::{Agent, Mode};
+use sente_core::adapter::{Agent, Mode};
+use sente_core::api::{ActsFor, NewSession, Place, Request, Sender, Workspace};
+use sente_daemon::Settings;
+use sente_daemon::client::Client;
+use sente_daemon::location::Location;
 
 /// Drives coding agents from the command line.
 #[derive(Parser)]
@@ -31,7 +36,7 @@ enum Command {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Talk to an agent.
+    /// Start a session and talk to its agent.
     Chat {
         agent: AgentName,
         #[arg(long, value_enum, default_value = "auto")]
@@ -41,9 +46,45 @@ enum Command {
         cwd: PathBuf,
         #[arg(long)]
         model: Option<String>,
-        /// Continue the session with this ID.
         #[arg(long)]
-        resume: Option<String>,
+        effort: Option<String>,
+        /// Work in a new worktree with this name. Without this or --here, that happens only if
+        /// another session is active in the folder.
+        #[arg(long)]
+        worktree: Option<String>,
+        /// Work in the folder itself, even if another session is active there.
+        #[arg(long, conflicts_with = "worktree")]
+        here: bool,
+    },
+    /// List every session.
+    Ls,
+    /// Open a session, given the start of its ID. Several terminals can have the same one open.
+    Open { session: String },
+    /// Stop a session's agent. The next prompt continues the conversation.
+    Stop { session: String },
+    /// Remove a session's worktree and keep its branch.
+    RemoveWorktree {
+        session: String,
+        /// Also delete changes that are not committed.
+        #[arg(long)]
+        discard_changes: bool,
+    },
+    /// Control the background program that owns every session.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum DaemonCommand {
+    /// Run the daemon here. Other commands start it by themselves when needed.
+    Run,
+    /// Stop every agent and the daemon.
+    Stop {
+        /// Also when an agent is still working.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -90,23 +131,81 @@ async fn main() -> Result<ExitCode> {
             only,
             record,
             model,
-        } => probe::run(agent.into(), model, &only, record).await,
+        } => return probe::run(agent.into(), model, &only, record).await,
         Command::Chat {
             agent,
             mode,
             cwd,
             model,
-            resume,
+            effort,
+            worktree,
+            here,
         } => {
-            chat::run(
-                agent.into(),
-                mode.into(),
-                cwd.canonicalize()?,
+            let new = NewSession {
+                agent: agent.into(),
+                mode: mode.into(),
                 model,
-                resume,
-            )
-            .await?;
-            Ok(ExitCode::SUCCESS)
+                effort,
+                folder: Place::local(cwd.canonicalize()?),
+                workspace: match worktree {
+                    Some(name) => Workspace::NewWorktree { name },
+                    None if here => Workspace::Folder,
+                    None => Workspace::Automatic,
+                },
+            };
+            chat::start(connect().await?, new).await?;
         }
+        Command::Ls => sessions::print(sessions::overview(&mut connect().await?).await?),
+        Command::Open { session } => {
+            let mut client = connect().await?;
+            let info = sessions::find(&mut client, &session).await?;
+            chat::join(client, info).await?;
+        }
+        Command::Stop { session } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?.id;
+            send(&mut client, Request::StopAgent { session }).await?;
+        }
+        Command::RemoveWorktree {
+            session,
+            discard_changes,
+        } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?.id;
+            let request = Request::RemoveWorktree {
+                session,
+                discard_changes,
+            };
+            send(&mut client, request).await?;
+        }
+        Command::Daemon {
+            command: DaemonCommand::Run,
+        } => sente_daemon::run(&Location::of_user()?, Settings::default()).await?,
+        Command::Daemon {
+            command: DaemonCommand::Stop { force },
+        } => match Client::connect(&Location::of_user()?, &sender()).await? {
+            Some((mut client, _)) => send(&mut client, Request::Shutdown { force }).await?,
+            None => println!("The daemon is not running."),
+        },
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn connect() -> Result<Client> {
+    let program = std::env::current_exe()?;
+    Client::connect_or_start(&Location::of_user()?, &sender(), &program).await
+}
+
+fn sender() -> Sender {
+    Sender {
+        client: "cli".to_owned(),
+        acts_for: ActsFor::Person,
+    }
+}
+
+async fn send(client: &mut Client, request: Request) -> Result<()> {
+    match client.request(request).await? {
+        Ok(_) => Ok(()),
+        Err(error) => bail!(error.message),
     }
 }

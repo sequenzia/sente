@@ -4,7 +4,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use sente_core::process::{AgentProcess, StopStep, StopTimeouts};
+use sente_core::process::{AgentProcess, ProcessId, StopStep, StopTimeouts, stop_leftovers};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -113,4 +113,39 @@ async fn dropping_the_agent_stops_its_children() {
     drop(agent);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!is_running(&sleep));
+}
+
+/// Starts a script that nobody owns, as after a crash, and returns it with its first line.
+async fn abandoned(source: &str) -> (Vec<ProcessId>, String) {
+    let mut agent = script(source);
+    let line = next(&mut agent).await.unwrap();
+    let processes = agent.processes();
+    std::mem::forget(agent);
+    (processes, line)
+}
+
+#[tokio::test]
+async fn stops_what_a_crash_left_behind() {
+    let (processes, sleep) = abandoned("set -m; sleep 300 & echo $!; wait").await;
+    assert_eq!(processes.len(), 2);
+
+    // The child's own parent is already gone, so only the stored list can find it.
+    std::process::Command::new("kill")
+        .args(["-9", &processes[0].pid.min(processes[1].pid).to_string()])
+        .status()
+        .unwrap();
+    assert!(is_running(&sleep));
+    assert!(stop_leftovers(&processes, QUICK).await.is_empty());
+    assert!(!is_running(&sleep));
+}
+
+#[tokio::test]
+async fn never_stops_a_newer_process_with_the_same_id() {
+    let mut agent = script("echo $$; read -r _");
+    let pid = next(&mut agent).await.unwrap();
+    let mut older = agent.processes();
+    older[0].started.0 -= 1;
+    assert!(stop_leftovers(&older, QUICK).await.is_empty());
+    assert!(is_running(&pid));
+    agent.stop(QUICK).await.unwrap();
 }

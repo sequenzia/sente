@@ -83,9 +83,7 @@ impl Recorder {
         Ok(Self {
             file,
             started: Instant::now(),
-            user: std::env::home_dir()
-                .and_then(|home| Some(home.file_name()?.to_string_lossy().into_owned()))
-                .unwrap_or_default(),
+            user: user_name(),
         })
     }
 
@@ -110,10 +108,44 @@ impl Recorder {
     }
 }
 
+/// Removes account details from one message. Anything that is not JSON is dropped.
+pub fn clean(line: &str) -> String {
+    let mut message = serde_json::from_str(line).unwrap_or_default();
+    remove_private(&mut message, "");
+    message.to_string()
+}
+
+/// The name of the home folder, which appears in most paths.
+fn user_name() -> String {
+    std::env::home_dir()
+        .and_then(|home| Some(home.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
 /// Running this again on its own result changes nothing.
-fn remove_private(value: &mut Value, user: &str) {
+fn remove_private(message: &mut Value, user: &str) {
+    // The user's whole settings, which can hold secrets for their tools.
+    for (settings, empty) in [
+        ("/result/config", json!({})),
+        ("/response/response/effective", json!({})),
+        ("/response/response/sources", json!([])),
+    ] {
+        if let Some(settings) = message.pointer_mut(settings) {
+            *settings = empty;
+        }
+    }
+    clean_value(message, user);
+}
+
+fn clean_value(value: &mut Value, user: &str) {
     match value {
         Value::Object(fields) => {
+            if !user.is_empty() && fields.keys().any(|name| name.contains(user)) {
+                *fields = std::mem::take(fields)
+                    .into_iter()
+                    .map(|(name, value)| (name.replace(user, "user"), value))
+                    .collect();
+            }
             for (name, value) in fields {
                 if BULKY.contains(&name.as_str()) {
                     *value = match value {
@@ -125,11 +157,11 @@ fn remove_private(value: &mut Value, user: &str) {
                 } else if value.is_string() && is_private(name) {
                     *value = "removed".into();
                 } else {
-                    remove_private(value, user);
+                    clean_value(value, user);
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| remove_private(item, user)),
+        Value::Array(items) => items.iter_mut().for_each(|item| clean_value(item, user)),
         Value::String(text) => {
             if !user.is_empty() && text.contains(user) {
                 *text = text.replace(user, "user");
@@ -193,6 +225,35 @@ mod tests {
                 "text": "Mail <removed>, in /Users/user/code with a@b",
                 "tools": [],
             })
+        );
+    }
+
+    #[test]
+    fn the_users_settings_are_never_kept() {
+        let codex = json!({"id": 4, "result": {
+            "config": {"mcp_servers": {"mail": {"env": {"KEY": "hunter2"}}}, "notes": "hunter2"},
+            "origins": {},
+        }});
+        let claude = json!({"type": "control_response", "response": {
+            "request_id": "settings",
+            "response": {
+                "effective": {"env": {"KEY": "hunter2"}},
+                "sources": [{"source": "userSettings", "settings": {"env": {"KEY": "hunter2"}}}],
+            },
+        }});
+        for message in [codex, claude] {
+            let cleaned = clean(&message.to_string());
+            assert!(!cleaned.contains("hunter2"), "{cleaned}");
+        }
+    }
+
+    #[test]
+    fn the_user_name_is_removed_from_names_too() {
+        let mut message = json!({"projects": {"/Users/jane/code": {"trust_level": "trusted"}}});
+        remove_private(&mut message, "jane");
+        assert_eq!(
+            message,
+            json!({"projects": {"/Users/user/code": {"trust_level": "trusted"}}})
         );
     }
 

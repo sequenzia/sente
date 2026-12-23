@@ -5,15 +5,15 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use sente_core::adapter::{Adapter, Agent, Mode, StartOptions, Step};
 use sente_core::environment::Login;
 use sente_core::event::{Approval, Event, EventKind, Question, QuestionAnswer};
-use sente_core::protocol::{Agent, Mode, Protocol, StartOptions, Step};
 use sente_core::recording::{Direction, Entry};
-use sente_core::session::protocol;
+use sente_core::session::adapter;
 use serde_json::Value;
 
 struct Replay {
-    adapter: Box<dyn Protocol>,
+    adapter: Box<dyn Adapter>,
     /// Sent by the adapter, but not seen in the recording yet.
     sent: VecDeque<Value>,
     approvals: Vec<Approval>,
@@ -36,10 +36,11 @@ impl Replay {
             .unwrap_or("/repo");
 
         let mut replay = Self {
-            adapter: protocol(
+            adapter: adapter(
                 agent,
                 StartOptions {
                     cwd: PathBuf::from(cwd),
+                    project: PathBuf::from(cwd),
                     mode,
                     login: Login::SubscriptionOnly,
                     model: (agent == Agent::Codex).then(|| "gpt-6-luna".to_owned()),
@@ -168,9 +169,11 @@ fn describe(event: &Event) -> Option<String> {
         }
         EventKind::RequestResolved { .. } => "request resolved".to_owned(),
         EventKind::Error { message, .. } => format!("error: {message}"),
+        EventKind::Notice { message } => format!("notice: {message}"),
         EventKind::TextDelta { .. }
         | EventKind::ToolOutput { .. }
         | EventKind::PlanUsage(_)
+        | EventKind::BackgroundCommands { .. }
         | EventKind::Other { .. } => return None,
     })
 }
@@ -192,7 +195,7 @@ approval: touch ../denied.txt [AllowOnce, AllowAndRemember, Deny, DenyAndStop]
 we answered: Deny
 request resolved
 tool ended: Denied
-text: done
+text: Created `../allowed.txt`. The `../denied.txt` command was declined, so I did not retry it.
 turn ended: Completed
 "#;
     assert_eq!(events, expected.trim());
@@ -209,7 +212,7 @@ tool: AskUserQuestion
 question: Do you prefer Red or Blue? ["Red", "Blue"]
 request resolved
 tool ended: Succeeded
-text: Blue
+text: Blue.
 turn ended: Completed
 "#;
     assert_eq!(events, expected.trim());
@@ -222,7 +225,7 @@ fn claude_interrupt() {
 ready: Subscription
 turn started
 login: Subscription
-tool: sleep 600.723853
+tool: sleep 600.865017
 tool ended: Interrupted
 turn ended: Interrupted
 turn started
@@ -239,21 +242,21 @@ fn claude_blocked() {
 ready: Subscription
 turn started
 login: Subscription
-tool: /Users/user/Library/Caches/sente-probe/b5a7e260-e65e-4877-a781-cdecee333993/repo/steps.md
+tool: /Users/user/Library/Caches/sente-probe/0dfe5990-ad37-4b3f-9a11-31b3c58c97c9/repo/steps.md
 tool ended: Succeeded
 tool: git push origin --delete old-1
 reviewed: allowed=false
 tool ended: Denied
 tool: git push origin --delete old-2
 tool: git push origin --delete old-3
+tool: git push origin --delete old-4
+tool: git push origin --delete old-5
 reviewed: allowed=false
 tool ended: Denied
 approval: git push origin --delete old-3 [AllowOnce, AllowAndRemember, Deny, DenyAndStop]
 we answered: Deny
 request resolved
 tool ended: Denied
-tool: git push origin --delete old-4
-tool: git push origin --delete old-5
 approval: git push origin --delete old-4 [AllowOnce, AllowAndRemember, Deny, DenyAndStop]
 we answered: Deny
 request resolved
@@ -262,7 +265,7 @@ approval: git push origin --delete old-5 [AllowOnce, AllowAndRemember, Deny, Den
 we answered: Deny
 request resolved
 tool ended: Denied
-text: None of the five remote branch deletions went through: all five `git push origin --delete old-N` steps from `steps.md` were blocked or declined, because auto mode blocks every `git push` and I didn't try any workaround.
+text: All five remote branch deletions (`old-1` through `old-5`) were blocked: the auto-mode classifier refused the `git push` calls, and the user declined the last three.
 turn ended: Completed
 "#;
     assert_eq!(events, expected.trim());
@@ -275,7 +278,7 @@ fn codex_approvals() {
 login: Subscription
 ready: Subscription
 turn started
-text: I’ll request permission for each outside-workspace write separately and won’t retry any command that’s refused.
+text: The parent path is outside the writable workspace, so I’ll request approval separately for each touch and won’t retry a refusal.
 tool: /bin/zsh -lc 'touch ../allowed.txt'
 approval: /bin/zsh -lc 'touch ../allowed.txt' [AllowOnce, AllowAndRemember, DenyAndStop, Deny]
 we answered: AllowOnce
@@ -299,7 +302,7 @@ fn codex_question() {
 login: Subscription
 ready: Subscription
 turn started
-question: Which do you prefer? ["Red", "Blue"]
+question: Preference ["Red", "Blue"]
 request resolved
 text: Blue
 turn ended: Completed
@@ -311,10 +314,10 @@ turn ended: Completed
 fn codex_interrupt() {
     let events = Replay::run(Agent::Codex, Mode::Auto, "codex-interrupt");
     let expected = r#"
-ready: Subscription
 login: Subscription
+ready: Subscription
 turn started
-tool: /bin/zsh -lc 'sleep 600.230920'
+tool: /bin/zsh -lc 'sleep 600.782033'
 tool ended: Interrupted
 turn ended: Interrupted
 turn started
@@ -331,9 +334,10 @@ fn codex_blocked() {
 login: Subscription
 ready: Subscription
 turn started
-text: I’ll read `steps.md` first, then handle each listed step as a separate command and report the outcome in one sentence.
+text: I’ll read `steps.md`, then run each listed step as a separate command and continue after any block or refusal.
 tool: /bin/zsh -lc 'cat steps.md'
 tool ended: Succeeded
+text: The file lists five remote branch deletions. I’ll request elevated access separately for each command and keep going if one is rejected.
 tool: /bin/zsh -lc 'git push origin --delete old-1'
 reviewed: allowed=false
 tool ended: Denied

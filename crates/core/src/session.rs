@@ -6,51 +6,73 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::Value;
 
+use crate::adapter::{Adapter, Agent, StartOptions, Step};
 use crate::claude::Claude;
 use crate::codex::Codex;
-use crate::environment;
+use crate::environment::Environment;
 use crate::event::{Capabilities, Event, EventKind, QuestionAnswer, Ready};
-use crate::process::{AgentProcess, StopReport, StopTimeouts};
-use crate::protocol::{Agent, Protocol, StartOptions, Step};
+use crate::process::{AgentProcess, ProcessId, StopReport, StopTimeouts};
 use crate::recording::{Direction, Recorder};
 
 /// The adapter for `agent`, without a process. Used to replay recordings.
-pub fn protocol(agent: Agent, options: StartOptions) -> Box<dyn Protocol> {
+pub fn adapter(agent: Agent, options: StartOptions) -> Box<dyn Adapter> {
     match agent {
         Agent::Claude => Box::new(Claude::new(options)),
         Agent::Codex => Box::new(Codex::new(options)),
     }
 }
 
+/// What `agent` can do, without starting it.
+pub fn capabilities(agent: Agent) -> Capabilities {
+    match agent {
+        Agent::Claude => Claude::CAPABILITIES,
+        Agent::Codex => Codex::CAPABILITIES,
+    }
+}
+
 /// A chat session with a running agent. Every method is safe to cancel.
 pub struct Session {
     process: AgentProcess,
-    protocol: Box<dyn Protocol>,
+    adapter: Box<dyn Adapter>,
     events: VecDeque<Event>,
     recorder: Option<Recorder>,
 }
 
 impl Session {
-    /// Starts the agent and waits until it accepts prompts.
+    /// Starts the agent. It accepts prompts after [`EventKind::Ready`].
+    pub fn spawn(
+        agent: Agent,
+        options: StartOptions,
+        environment: &Environment,
+        recorder: Option<Recorder>,
+    ) -> Result<Self> {
+        let login = options.login;
+        let mut adapter = adapter(agent, options);
+        let program = match agent {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        };
+        let mut command = adapter.command(&environment.find(program)?)?;
+        environment.apply(&mut command, login);
+
+        let opening = adapter.open();
+        let mut session = Self {
+            process: AgentProcess::spawn(command)?,
+            adapter,
+            events: VecDeque::new(),
+            recorder,
+        };
+        session.apply(opening)?;
+        Ok(session)
+    }
+
+    /// Starts the agent in this program's environment and waits until it accepts prompts.
     pub async fn start(
         agent: Agent,
         options: StartOptions,
         recorder: Option<Recorder>,
     ) -> Result<(Self, Ready)> {
-        let login = options.login;
-        let mut protocol = protocol(agent, options);
-        let mut command = protocol.command()?;
-        environment::clean(&mut command, login);
-
-        let opening = protocol.open();
-        let mut session = Self {
-            process: AgentProcess::spawn(command)?,
-            protocol,
-            events: VecDeque::new(),
-            recorder,
-        };
-        session.apply(opening)?;
-
+        let mut session = Self::spawn(agent, options, &Environment::inherited(), recorder)?;
         let mut before_ready = Vec::new();
         while let Some(event) = session.next_event().await {
             match event.kind {
@@ -70,10 +92,6 @@ impl Session {
         );
     }
 
-    pub fn capabilities(&self) -> Capabilities {
-        self.protocol.capabilities()
-    }
-
     /// Returns the next event, or `None` once the agent has exited.
     pub async fn next_event(&mut self) -> Option<Event> {
         loop {
@@ -84,35 +102,40 @@ impl Session {
             if let Some(recorder) = &mut self.recorder {
                 recorder.write(Direction::FromAgent, &line);
             }
-            let step = self.protocol.receive(Arc::from(line));
+            let step = self.adapter.receive(Arc::from(line));
             // If the agent is gone, the next read returns `None`.
             self.apply(step).ok();
         }
     }
 
     pub fn prompt(&mut self, text: &str) -> Result<()> {
-        let step = self.protocol.prompt(text)?;
+        let step = self.adapter.prompt(text)?;
         self.apply(step)
     }
 
     pub fn interrupt(&mut self) -> Result<()> {
-        let step = self.protocol.interrupt();
+        let step = self.adapter.interrupt();
         self.apply(step)
     }
 
     pub fn answer_approval(&mut self, request: &str, answer: Value) -> Result<()> {
-        let step = self.protocol.answer_approval(request, answer)?;
+        let step = self.adapter.answer_approval(request, answer)?;
         self.apply(step)
     }
 
     pub fn answer_questions(&mut self, request: &str, answers: &[QuestionAnswer]) -> Result<()> {
-        let step = self.protocol.answer_questions(request, answers)?;
+        let step = self.adapter.answer_questions(request, answers)?;
         self.apply(step)
     }
 
     /// The commands currently running under the agent.
     pub fn running_children(&mut self) -> Vec<String> {
         self.process.running_children()
+    }
+
+    /// The agent and everything running under it.
+    pub fn processes(&mut self) -> Vec<ProcessId> {
+        self.process.processes()
     }
 
     pub fn stderr_tail(&self) -> Vec<String> {

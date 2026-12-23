@@ -1,6 +1,7 @@
 //! Claude Code, through `claude --print` with JSON lines on stdin and stdout.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -9,13 +10,14 @@ use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use uuid::Uuid;
 
+use crate::adapter::{Adapter, Mode, StartOptions, Step, list, new_run, text};
 use crate::event::{
     Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, PlanUsage,
     Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
 };
-use crate::protocol::{Mode, Protocol, StartOptions, Step, list, text};
 
 const INITIALIZE: &str = "initialize";
+const SETTINGS: &str = "settings";
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const DENIED: &str = "The user declined this action.";
 
@@ -26,12 +28,18 @@ pub struct Claude {
     requests_sent: usize,
     /// Finished text blocks, used to number them. Claude gives them no ID of their own.
     text_blocks: usize,
+    /// Keeps those numbers unique when a session is resumed.
+    run: String,
     login: Option<LoginKind>,
     /// Approvals and questions waiting for an answer, with the tool input they are about.
     pending: HashMap<String, Value>,
 }
 
 impl Claude {
+    pub const CAPABILITIES: Capabilities = Capabilities {
+        streams_tool_output: false,
+    };
+
     pub fn new(options: StartOptions) -> Self {
         let session_id = options
             .resume
@@ -43,6 +51,7 @@ impl Claude {
             running: false,
             requests_sent: 0,
             text_blocks: 0,
+            run: new_run(),
             login: None,
             pending: HashMap::new(),
         }
@@ -50,6 +59,9 @@ impl Claude {
 
     fn receive_control_response(&mut self, raw: &Arc<str>, message: &Value) -> Step {
         let request = text(message, "/response/request_id");
+        if request == SETTINGS {
+            return self.receive_settings(raw, message);
+        }
         if text(message, "/response/subtype") == "error" {
             return Step::event(
                 raw,
@@ -74,7 +86,7 @@ impl Claude {
             _ if plan.is_some() => LoginKind::Subscription,
             _ => LoginKind::Unknown,
         };
-        Step::event(
+        let mut step = Step::event(
             raw,
             EventKind::Ready(Ready {
                 native_id: self.session_id.clone(),
@@ -86,7 +98,38 @@ impl Claude {
                     .map(|model| text(model, "/value").to_owned())
                     .collect(),
             }),
-        )
+        );
+        step.reply(&json!({
+            "type": "control_request",
+            "request_id": SETTINGS,
+            "request": {"subtype": "get_settings"},
+        }));
+        step
+    }
+
+    /// The user's own rules apply in every mode, so a broad one changes what the mode does.
+    fn receive_settings(&self, raw: &Arc<str>, message: &Value) -> Step {
+        let rules = list(message, "/response/response/effective/permissions/allow");
+        // A rule with nothing, or only a wildcard, in its brackets covers everything.
+        let allows_all = |tool: &str| {
+            rules
+                .iter()
+                .filter_map(|rule| rule.as_str()?.strip_prefix(tool))
+                .any(|limit| matches!(limit, "" | "(*)" | "(:*)" | "(**)"))
+        };
+        let commands = allows_all("Bash").then_some("commands");
+        let changes = (allows_all("Edit") || allows_all("Write")).then_some("file changes");
+        let allowed: Vec<_> = commands.into_iter().chain(changes).collect();
+        if allowed.is_empty() {
+            return other(raw, "control_response");
+        }
+        let effect = match self.options.mode {
+            Mode::Ask | Mode::Plan => "Claude will not ask about them",
+            Mode::Auto => "some may not be reviewed",
+        };
+        let allowed = allowed.join(" and ");
+        let message = format!("Your Claude settings allow all {allowed}, so {effect}.");
+        Step::event(raw, EventKind::Notice { message })
     }
 
     fn receive_control_request(&mut self, raw: &Arc<str>, message: &Value) -> Step {
@@ -134,6 +177,13 @@ impl Claude {
         match text(message, "/subtype") {
             // Sent at the start of every turn, not only the first.
             "init" => {}
+            "background_tasks_changed" => {
+                let running = list(message, "/tasks")
+                    .iter()
+                    .map(|task| text(task, "/description").to_owned())
+                    .collect();
+                return Step::event(raw, EventKind::BackgroundCommands { running });
+            }
             "permission_denied" => {
                 return Step::event(
                     raw,
@@ -160,7 +210,13 @@ impl Claude {
 
     fn receive_stream_event(&self, raw: &Arc<str>, message: &Value) -> Step {
         if text(message, "/event/delta/type") != "text_delta" {
-            return other(raw, "stream_event");
+            return Step::event(
+                raw,
+                EventKind::Other {
+                    name: "stream_event".to_owned(),
+                    partial: true,
+                },
+            );
         }
         Step::event(
             raw,
@@ -219,7 +275,7 @@ impl Claude {
     }
 
     fn text_item(&self) -> String {
-        format!("text-{}", self.text_blocks)
+        format!("{}-{}", self.run, self.text_blocks)
     }
 
     fn answer(&mut self, request: &str, answer: Value) -> Step {
@@ -239,15 +295,10 @@ impl Claude {
     }
 }
 
-impl Protocol for Claude {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            streams_tool_output: false,
-        }
-    }
-
-    fn command(&self) -> Result<Command> {
+impl Adapter for Claude {
+    fn command(&self, program: &Path) -> Result<Command> {
         let mut builder = ClaudeCliBuilder::new()
+            .command(program)
             .working_directory(&self.options.cwd)
             .include_partial_messages(true)
             .permission_prompt_tool("stdio");
@@ -381,7 +432,7 @@ fn approval_options(input: &Value, suggestions: &[Value]) -> Vec<ApprovalOption>
 }
 
 fn describe_suggestion(suggestion: &Value) -> String {
-    match text(suggestion, "/type") {
+    let change = match text(suggestion, "/type") {
         "addRules" => {
             let rules: Vec<_> = list(suggestion, "/rules")
                 .iter()
@@ -401,7 +452,14 @@ fn describe_suggestion(suggestion: &Value) -> String {
             format!("allow access to {}", directories.join(", "))
         }
         other => other.to_owned(),
-    }
+    };
+    let how_long = match text(suggestion, "/destination") {
+        "session" => "for this session",
+        "localSettings" | "projectSettings" => "permanently in this project",
+        "userSettings" => "permanently in every project",
+        _ => return change,
+    };
+    format!("{change} {how_long}")
 }
 
 /// Claude matches answers by the text of the question, so that is its ID.
@@ -499,6 +557,7 @@ fn other(raw: &Arc<str>, name: &str) -> Step {
         raw,
         EventKind::Other {
             name: name.to_owned(),
+            partial: false,
         },
     )
 }

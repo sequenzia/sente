@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use sente_core::adapter::{Agent, Mode, StartOptions};
 use sente_core::environment::Login;
 use sente_core::event::{
     ApprovalKind, EventKind, LoginKind, QuestionAnswer, Ready, ToolOutcome, TurnOutcome,
 };
-use sente_core::protocol::{Agent, Mode, StartOptions};
 use sente_core::recording::Recorder;
 use sente_core::session::Session;
 use tokio::sync::Semaphore;
@@ -111,24 +111,15 @@ impl Probe {
     }
 
     fn options(&self, cwd: &Path, mode: Mode) -> StartOptions {
-        let extra_args = match self.agent {
-            Agent::Claude => Vec::new(),
-            // Codex saves every folder it opens as trusted in the user's own settings, unless the
-            // folder already has a trust level. For a worktree it uses the main repository.
-            Agent::Codex => {
-                let repo = cwd.with_file_name("repo");
-                let trust = format!(r#"projects={{{repo:?}={{trust_level="trusted"}}}}"#);
-                vec!["-c".to_owned(), trust]
-            }
-        };
         StartOptions {
             cwd: cwd.to_owned(),
+            project: cwd.with_file_name("repo"),
             mode,
             login: Login::SubscriptionOnly,
             model: Some(self.model.clone()),
             effort: Some("low".to_owned()),
             resume: None,
-            extra_args,
+            extra_args: Vec::new(),
         }
     }
 

@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use ts_rs::TS;
 
 /// Something an agent reported, together with the message it came from.
 #[derive(Debug, Clone)]
@@ -12,7 +14,9 @@ pub struct Event {
     pub raw: Arc<str>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
 pub enum EventKind {
     /// The session accepts prompts.
     Ready(Ready),
@@ -71,13 +75,25 @@ pub enum EventKind {
         message: String,
         will_retry: bool,
     },
+    /// Everything still running after the turn that started it, such as a dev server. Replaces
+    /// the previous list.
+    BackgroundCommands {
+        running: Vec<String>,
+    },
+    /// Something in the user's own setup that changes how this session behaves.
+    Notice {
+        message: String,
+    },
     /// A message with no shared meaning. `name` is the agent's name for it.
     Other {
         name: String,
+        /// Part of something that will also be reported as a whole.
+        partial: bool,
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct Ready {
     /// The agent's own session ID, used to resume.
     pub native_id: String,
@@ -88,7 +104,9 @@ pub struct Ready {
     pub models: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
 pub enum LoginKind {
     Subscription,
     ApiKey,
@@ -96,7 +114,9 @@ pub enum LoginKind {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
 pub enum TurnOutcome {
     Completed,
     /// Stopped because we asked.
@@ -110,7 +130,9 @@ pub enum TurnOutcome {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
 pub enum ToolOutcome {
     Succeeded,
     Failed,
@@ -119,7 +141,8 @@ pub enum ToolOutcome {
     Interrupted,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct Approval {
     pub request: String,
     /// One line describing the action, such as the command.
@@ -135,24 +158,30 @@ impl Approval {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct ApprovalOption {
     pub kind: ApprovalKind,
     pub label: String,
-    /// The agent's own answer, sent back unchanged.
+    /// The agent's own answer, sent back unchanged. Clients of the daemon never see it. They choose
+    /// an option by its position.
+    #[serde(skip)]
     pub answer: Value,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
 pub enum ApprovalKind {
     AllowOnce,
-    /// Allows this and similar actions later, for the session or permanently.
+    /// Allows this and similar actions later. The label says for how long.
     AllowAndRemember,
     Deny,
     DenyAndStop,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct Question {
     pub id: String,
     pub header: String,
@@ -165,27 +194,31 @@ pub struct Question {
     pub secret: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct Choice {
     pub label: String,
     pub description: String,
 }
 
 /// The chosen answers to one question.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct QuestionAnswer {
     pub question: String,
     pub answers: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct PlanUsage {
     /// The limit is reached, so new turns will fail.
     pub exhausted: bool,
     pub windows: Vec<UsageWindow>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct UsageWindow {
     pub name: String,
     pub used_percent: f64,
@@ -194,7 +227,8 @@ pub struct UsageWindow {
 }
 
 /// What an agent can do. The UI reads these and never the agent's name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
 pub struct Capabilities {
     /// Commands report their output while they run.
     pub streams_tool_output: bool,

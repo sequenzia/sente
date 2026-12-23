@@ -3,21 +3,21 @@
 
 use std::path::PathBuf;
 
+use sente_core::adapter::{Adapter, Agent, Mode, StartOptions, Step};
 use sente_core::environment::Login;
 use sente_core::event::{EventKind, QuestionAnswer, ToolOutcome, TurnOutcome};
-use sente_core::protocol::{Agent, Mode, Protocol, StartOptions, Step};
-use sente_core::session::protocol;
+use sente_core::session::adapter;
 use serde_json::{Value, json};
 
-struct Codex(Box<dyn Protocol>);
+struct Codex(Box<dyn Adapter>);
 
 impl Codex {
-    /// A session that is ready for prompts.
-    fn ready() -> Self {
-        let mut codex = Self(protocol(
+    fn new() -> Self {
+        Self(adapter(
             Agent::Codex,
             StartOptions {
                 cwd: PathBuf::from("/repo"),
+                project: PathBuf::from("/repo"),
                 mode: Mode::Auto,
                 login: Login::SubscriptionOnly,
                 model: None,
@@ -25,10 +25,16 @@ impl Codex {
                 resume: None,
                 extra_args: Vec::new(),
             },
-        ));
+        ))
+    }
+
+    /// A session that is ready for prompts.
+    fn ready() -> Self {
+        let mut codex = Self::new();
         codex.0.open();
         codex.receive(json!({"id": 1, "result": {"userAgent": "sente/0.180.0 (Mac OS)"}}));
-        codex.receive(json!({"id": 4, "result": {"thread": {"id": "t"}, "model": "m"}}));
+        codex.receive(json!({"id": 4, "result": {"config": {}}}));
+        codex.receive(json!({"id": 5, "result": {"thread": {"id": "t"}, "model": "m"}}));
         codex.receive(json!({"id": 3, "result": {"data": []}}));
         let step = codex.receive(json!({"id": 2, "result": {"account": {"type": "chatgpt"}}}));
         assert!(matches!(step.events[0].kind, EventKind::Ready(_)));
@@ -274,4 +280,74 @@ fn a_turn_that_fails_to_start_ends() {
     let step = codex.receive(json!({"id": id, "error": {"code": -32600, "message": message}}));
     assert_eq!(outcome(&step), TurnOutcome::Failed { message });
     assert!(codex.0.prompt("again").is_ok());
+}
+
+#[test]
+fn trust_is_only_for_this_session_and_never_overrides_the_users_own_choice() {
+    let open = |projects: Value| {
+        let mut codex = Codex::new();
+        codex.0.open();
+        codex.receive(json!({"id": 1, "result": {"userAgent": "sente/0.180.0 (Mac OS)"}}));
+        codex.receive(json!({"id": 4, "result": {"config": {"projects": projects}}}))
+    };
+    let step = open(json!({}));
+    let params = &request(&step, "thread/start")["params"];
+    assert_eq!(
+        params["config"],
+        json!({"projects": {"/repo": {"trust_level": "trusted"}}})
+    );
+
+    let step = open(json!({"/repo": {"trust_level": "untrusted"}}));
+    assert!(matches!(step.events[0].kind, EventKind::Notice { .. }));
+    let params = &request(&step, "thread/start")["params"];
+    assert!(params.get("config").is_none());
+}
+
+#[test]
+fn a_command_left_running_is_reported_until_it_ends() {
+    let running = |step: &Step| {
+        step.events.iter().find_map(|event| match &event.kind {
+            EventKind::BackgroundCommands { running } => Some(running.clone()),
+            _ => None,
+        })
+    };
+    let mut codex = Codex::running();
+    let item = json!({"type": "commandExecution", "id": "c", "command": "npm run dev"});
+    codex.notify("item/started", json!({"item": item}));
+    let step = codex.end_turn("completed");
+    assert_eq!(running(&step), Some(vec!["npm run dev".to_owned()]));
+
+    let step = codex.notify("item/completed", json!({"item": item}));
+    assert_eq!(running(&step), Some(Vec::new()));
+}
+
+/// Codex counts its requests from 0 again in every process, so an answer to an old request could
+/// otherwise reach a new one.
+#[test]
+fn requests_of_a_resumed_session_never_have_an_earlier_name() {
+    let ask = || {
+        let mut codex = Codex::running();
+        let step = codex.receive(json!({
+            "id": 0,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"command": "ls", "availableDecisions": ["accept"]},
+        }));
+        let EventKind::ApprovalRequested(approval) = &step.events[0].kind else {
+            panic!("unexpected {step:?}");
+        };
+        (codex, approval.clone())
+    };
+    let (_, old) = ask();
+    let (mut codex, new) = ask();
+    assert_ne!(old.request, new.request);
+    let answer = new.options[0].answer.clone();
+    assert!(
+        codex
+            .0
+            .answer_approval(&old.request, answer.clone())
+            .is_err()
+    );
+    let step = codex.0.answer_approval(&new.request, answer).unwrap();
+    let sent: Value = serde_json::from_str(&step.send[0]).unwrap();
+    assert_eq!(sent["id"], 0);
 }
