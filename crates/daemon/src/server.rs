@@ -229,6 +229,12 @@ fn handle(
     let (session, action) = match request {
         Request::Hello(_) | Request::Shutdown { .. } => return,
         Request::WatchSessions => return hub.watch(client.clone(), answer),
+        Request::ListFolders(place) => {
+            tokio::spawn(async move {
+                answer.send(hub.list_folders(place).await.map(Reply::Folders));
+            });
+            return;
+        }
         Request::InspectFolder(place) => {
             tokio::spawn(async move {
                 answer.send(hub.inspect(&place).await.map(Reply::Folder));

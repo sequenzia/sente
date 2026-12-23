@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has the overview and the chat so far, and starting new sessions comes next.
+**Phase 0 is done, and so is Part A of Phase 1:** a daemon that owns the sessions, with a command-line client. Part B is the app. It has the overview, the chat and a dialog for new sessions so far. Closing and quitting comes next.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan, the current step.
@@ -63,13 +63,13 @@ In the daemon, one task per session (`session.rs`) owns the agent, its open appr
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
-In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome.
+In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows, and `new-session/choices.ts` decides what a new session starts with. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome.
 
 Raise `PROTOCOL_VERSION` when an older client or daemon could not understand a change. New fields in stored types need `#[serde(default)]`, unless they are an `Option`.
 
 Rules that shape most changes:
 - **Every client uses the same protocol.** Nothing is possible only from the UI, and orchestration is a client of the daemon, not part of it.
-- **The UI never reads the disk.** Files, Git and agent logins stay on the daemon's machine. Every session and its paths belong to a host.
+- **The UI never reads the disk.** Files, Git and agent logins stay on the daemon's machine. It lists folders for the UI, so there is no native folder dialog. Every session and its paths belong to a host.
 - **Adapters declare capabilities.** The UI reads those flags, never the agent's name. Pass each agent's own approval options through unchanged, and keep the original message with every event.
 - **Nothing moves under the pointer.** Someone who is answering requests must never hit the next one by accident. An answered card keeps its place and size until the pointer and the focus have left the cards.
 - **Never imitate a permission mode** by auto-answering approvals. Use each agent's own controls.

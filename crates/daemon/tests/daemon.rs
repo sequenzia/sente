@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use sente_core::adapter::{Agent, Mode};
 use sente_core::api::{
-    ActsFor, ApiError, DaemonMessage, Entry, ErrorCode, FolderInfo, NewSession, OpenRequest, Place,
-    Reply, Request, Sender, SessionEvent, SessionInfo, SessionState, StopReason, Workspace,
+    ActsFor, AgentModels, ApiError, DaemonMessage, Entry, ErrorCode, FolderInfo, FolderList,
+    NewSession, OpenRequest, Place, Reply, Request, Sender, SessionEvent, SessionInfo,
+    SessionState, StopReason, Workspace,
 };
 use sente_core::event::{
     Approval, ApprovalKind, ApprovalOption, EventKind, ToolOutcome, TurnOutcome,
@@ -214,6 +215,7 @@ fn agents_in(folder: &Path) -> usize {
 struct Viewer {
     client: Client,
     sessions: HashMap<String, SessionInfo>,
+    models: Vec<AgentModels>,
     events: Vec<SessionEvent>,
 }
 
@@ -222,6 +224,7 @@ impl Viewer {
         Self {
             client,
             sessions: HashMap::new(),
+            models: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -245,6 +248,7 @@ impl Viewer {
         let Reply::Overview(overview) = self.ok(Request::WatchSessions).await else {
             panic!("no overview");
         };
+        self.models = overview.models;
         let sessions = overview.sessions.into_iter();
         self.sessions = sessions.map(|info| (info.id.clone(), info)).collect();
     }
@@ -258,6 +262,25 @@ impl Viewer {
             Reply::Folder(folder) => folder,
             reply => panic!("unexpected {reply:?}"),
         }
+    }
+
+    async fn list(&mut self, path: impl Into<PathBuf>) -> Result<FolderList, ApiError> {
+        match self
+            .request(Request::ListFolders(Place::local(path)))
+            .await?
+        {
+            Reply::Folders(folders) => Ok(folders),
+            reply => panic!("unexpected {reply:?}"),
+        }
+    }
+
+    /// The names of the models that this agent offers.
+    fn model_names(&self, agent: Agent) -> Vec<&str> {
+        let of_agent = self.models.iter().filter(|models| models.agent == agent);
+        of_agent
+            .flat_map(|models| &models.models)
+            .map(|model| model.name.as_str())
+            .collect()
     }
 
     async fn start(&mut self, agent: Agent, folder: &Path, workspace: Workspace) -> SessionInfo {
@@ -292,6 +315,7 @@ impl Viewer {
                 self.sessions.insert(info.id.clone(), *info);
             }
             DaemonMessage::Events { events, .. } => self.events.extend(events),
+            DaemonMessage::Models(models) => self.models.push(models),
             _ => {}
         }
     }
@@ -453,6 +477,93 @@ async fn an_untrusted_project_cannot_be_used() {
     viewer.trust(&folder.join("inner")).await;
     assert!(viewer.inspect(&folder).await.trusted);
     viewer.ok(request).await;
+}
+
+#[tokio::test]
+async fn a_folder_can_be_found_step_by_step() {
+    let mut world = World::without_daemon(&[]);
+    let home = world.folder.join("home");
+    for folder in [
+        "Zoo",
+        "dev/ferry/.git",
+        "dev/ferry/src",
+        ".hidden",
+        "Desktop/.git",
+    ] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    // The `.git` of a linked worktree is a file.
+    std::fs::create_dir(home.join("dev/linked")).unwrap();
+    std::fs::write(home.join("dev/linked/.git"), "gitdir: elsewhere\n").unwrap();
+    std::fs::write(home.join("file.txt"), "").unwrap();
+    std::os::unix::fs::symlink(home.join("dev/ferry"), home.join("link")).unwrap();
+    let variable = ("HOME", home.to_string_lossy().into_owned());
+    world.variables.push(variable);
+    world.start_daemon().await;
+    let mut viewer = world.client("test").await;
+
+    let names = |list: &FolderList| -> Vec<_> {
+        let folders = list.subfolders.iter();
+        folders
+            .map(|folder| (folder.name.clone(), folder.is_repository))
+            .collect()
+    };
+    let named = |name: &str, is_repository| (name.to_owned(), is_repository);
+    let list = viewer.list("~").await.unwrap();
+    assert_eq!(list.folder, Place::local(&home));
+    assert_eq!(list.parent, Some(Place::local(&world.folder)));
+    // Looking for a repository inside the desktop would make macOS ask the user for permission.
+    let expected = [
+        named("Desktop", false),
+        named("dev", false),
+        named("link", true),
+        named("Zoo", false),
+    ];
+    assert_eq!(names(&list), expected);
+    assert_eq!(list.subfolders[1].folder, Place::local(home.join("dev")));
+
+    let list = viewer.list("~/dev").await.unwrap();
+    assert_eq!(names(&list), [named("ferry", true), named("linked", true)]);
+    assert_eq!(viewer.list("/").await.unwrap().parent, None);
+    // The last one exists, but only as seen from where the daemon happened to start.
+    for path in ["~/missing", "~/file.txt", "src"] {
+        let error = viewer.list(path).await.unwrap_err();
+        assert!(error.message.contains(path), "{}", error.message);
+    }
+}
+
+#[tokio::test]
+async fn an_agents_models_are_known_once_it_has_run() {
+    let mut world = World::new().await;
+    let mut viewer = world.client("watching").await;
+    assert_eq!(viewer.models, []);
+    for agent in BOTH {
+        let folder = world.repository(&format!("{agent:?}"), &script(agent, "stream"));
+        viewer.start(agent, &folder, Workspace::Folder).await;
+        viewer
+            .until("models", |viewer| !viewer.model_names(agent).is_empty())
+            .await;
+    }
+    assert_eq!(
+        viewer.model_names(Agent::Claude)[..2],
+        ["Opus 5.6", "Fable 5.2"]
+    );
+    assert_eq!(viewer.model_names(Agent::Codex)[0], "GPT-6.3-Astra");
+
+    // The same list again is no news.
+    let folder = world.folder.join("Claude");
+    let again = viewer
+        .start(Agent::Claude, &folder, Workspace::Folder)
+        .await;
+    viewer.until_state(&again.id, SessionState::Idle).await;
+    assert_eq!(viewer.models.len(), 2);
+
+    world.kill_daemon();
+    world.start_daemon().await;
+    let restarted = world.client("new").await;
+    for agent in BOTH {
+        assert_eq!(restarted.model_names(agent), viewer.model_names(agent));
+    }
 }
 
 #[tokio::test]
@@ -912,7 +1023,7 @@ async fn a_second_session_in_a_busy_folder_gets_its_own_worktree() {
 }
 
 #[tokio::test]
-async fn worktree_names_cannot_leave_their_folder() {
+async fn a_worktree_name_is_optional_and_cannot_leave_its_folder() {
     let world = World::new().await;
     let folder = world.repository("repo", "");
     let plain = world.folder.join("plain");
@@ -921,15 +1032,22 @@ async fn worktree_names_cannot_leave_their_folder() {
     viewer.trust(&folder).await;
     viewer.trust(&plain).await;
     for name in ["", "../up", "a/b", "-x", ".hidden", "a..b", "a.lock", "a b"] {
-        let name = name.to_owned();
+        let name = Some(name.to_owned());
         let request = new_session(Agent::Claude, &folder, Workspace::NewWorktree { name });
         assert_eq!(viewer.refused(request).await, ErrorCode::Failed);
     }
-    let name = "fix-1".to_owned();
+    // Nothing else is active in the folder, but a worktree was asked for.
+    let name = None;
+    let request = new_session(Agent::Codex, &folder, Workspace::NewWorktree { name });
+    let Reply::Session(info) = viewer.ok(request).await else {
+        panic!("no session");
+    };
+    assert_eq!(info.worktree.unwrap().name, "codex-1");
+    let name = Some("fix-1".to_owned());
     let request = new_session(Agent::Claude, &folder, Workspace::NewWorktree { name });
     viewer.ok(request.clone()).await;
     assert_eq!(viewer.refused(request).await, ErrorCode::Failed);
-    let name = "fix-2".to_owned();
+    let name = Some("fix-2".to_owned());
     let request = new_session(Agent::Claude, &plain, Workspace::NewWorktree { name });
     assert_eq!(viewer.refused(request).await, ErrorCode::Failed);
 }

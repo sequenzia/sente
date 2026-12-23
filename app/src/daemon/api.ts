@@ -4,6 +4,11 @@ export type ActsFor = "person" | "automation";
 
 export type Agent = "claude" | "codex";
 
+/**
+ * What an agent offered when it last started. Agents that never ran are not known yet.
+ */
+export type AgentModels = { agent: Agent, models: Array<Model>, };
+
 export type AgentUsage = { agent: Agent, usage: PlanUsage, };
 
 export type ApiError = { code: ErrorCode, 
@@ -43,7 +48,7 @@ export type ClientMessage = {
  */
 id: number, request: Request, };
 
-export type DaemonMessage = { "type": "reply", "data": { id: number, reply: Reply, } } | { "type": "refused", "data": { id: number, error: ApiError, } } | { "type": "session", "data": SessionInfo } | { "type": "plan_usage", "data": AgentUsage } | { "type": "events", "data": { session: string, events: Array<SessionEvent>, } };
+export type DaemonMessage = { "type": "reply", "data": { id: number, reply: Reply, } } | { "type": "refused", "data": { id: number, error: ApiError, } } | { "type": "session", "data": SessionInfo } | { "type": "plan_usage", "data": AgentUsage } | { "type": "models", "data": AgentModels } | { "type": "events", "data": { session: string, events: Array<SessionEvent>, } };
 
 export type Entry = { "type": "agent", "data": EventKind } | { "type": "prompt", "data": { text: string, from: Sender, } } | { "type": "option_chosen", "data": { request: string, label: string, from: Sender, } } | { "type": "questions_answered", "data": { request: string, answers: Array<QuestionAnswer>, from: Sender, } } | { "type": "interrupt_asked", "data": { from: Sender, } } | { "type": "agent_stopped", "data": StopReason };
 
@@ -77,6 +82,15 @@ project: Place, is_repository: boolean, trusted: boolean,
  */
 busy: boolean, };
 
+/**
+ * What is in a folder, for choosing where a session works.
+ */
+export type FolderList = { folder: Place, parent: Place | null, 
+/**
+ * By name, without hidden ones.
+ */
+subfolders: Array<Subfolder>, };
+
 export type Hello = { protocol: number, sender: Sender, };
 
 export type LoginKind = "subscription" | "api_key" | "unknown";
@@ -85,6 +99,12 @@ export type LoginKind = "subscription" | "api_key" | "unknown";
  * How much the agent may do before asking.
  */
 export type Mode = "auto" | "ask" | "plan";
+
+export type Model = { 
+/**
+ * What the agent accepts as its model.
+ */
+id: string, name: string, description: string, };
 
 export type NewSession = { agent: Agent, mode: Mode, model: string | null, effort: string | null, folder: Place, workspace: Workspace, };
 
@@ -96,12 +116,16 @@ export type OpenRequest = { "type": "approval", "data": Approval } | { "type": "
 /**
  * Every session on every host, and what is left of the user's plans.
  */
-export type Overview = { sessions: Array<SessionInfo>, usage: Array<AgentUsage>, };
+export type Overview = { sessions: Array<SessionInfo>, usage: Array<AgentUsage>, models: Array<AgentModels>, };
 
 /**
  * A folder on one host.
  */
-export type Place = { host: string, path: string, };
+export type Place = { host: string, 
+/**
+ * In a request, this can start with `~` for the user's home folder.
+ */
+path: string, };
 
 export type PlanUsage = { 
 /**
@@ -132,11 +156,15 @@ native_id: string, version: string, login: LoginKind,
 /**
  * The plan name, if the login is a subscription.
  */
-plan: string | null, models: Array<string>, };
+plan: string | null, 
+/**
+ * Older sessions have stored a `models` field, which only had names.
+ */
+available_models: Array<Model>, };
 
-export type Reply = { "type": "done" } | { "type": "welcome", "data": Welcome } | { "type": "overview", "data": Overview } | { "type": "folder", "data": FolderInfo } | { "type": "session", "data": SessionInfo };
+export type Reply = { "type": "done" } | { "type": "welcome", "data": Welcome } | { "type": "overview", "data": Overview } | { "type": "folders", "data": FolderList } | { "type": "folder", "data": FolderInfo } | { "type": "session", "data": SessionInfo };
 
-export type Request = { "type": "hello", "data": Hello } | { "type": "watch_sessions" } | { "type": "open_session", "data": { session: string, after: number, } } | { "type": "close_session", "data": { session: string, } } | { "type": "inspect_folder", "data": Place } | { "type": "trust_folder", "data": Place } | { "type": "start_session", "data": NewSession } | { "type": "prompt", "data": { session: string, text: string, } } | { "type": "interrupt", "data": { session: string, } } | { "type": "choose_option", "data": { session: string, request: string, option: number, } } | { "type": "answer_questions", "data": { session: string, request: string, answers: Array<QuestionAnswer>, } } | { "type": "stop_agent", "data": { session: string, } } | { "type": "remove_worktree", "data": { session: string, discard_changes: boolean, } } | { "type": "shutdown", "data": { force: boolean, } };
+export type Request = { "type": "hello", "data": Hello } | { "type": "watch_sessions" } | { "type": "open_session", "data": { session: string, after: number, } } | { "type": "close_session", "data": { session: string, } } | { "type": "list_folders", "data": Place } | { "type": "inspect_folder", "data": Place } | { "type": "trust_folder", "data": Place } | { "type": "start_session", "data": NewSession } | { "type": "prompt", "data": { session: string, text: string, } } | { "type": "interrupt", "data": { session: string, } } | { "type": "choose_option", "data": { session: string, request: string, option: number, } } | { "type": "answer_questions", "data": { session: string, request: string, answers: Array<QuestionAnswer>, } } | { "type": "stop_agent", "data": { session: string, } } | { "type": "remove_worktree", "data": { session: string, discard_changes: boolean, } } | { "type": "shutdown", "data": { force: boolean, } };
 
 /**
  * Who sent a prompt or an answer.
@@ -192,6 +220,12 @@ resets_at: number | null, } } | { "type": "interrupted" } | { "type": "failed", 
 
 export type StopReason = { "type": "idle" } | { "type": "asked" } | { "type": "daemon_lost" } | { "type": "exited", "data": { message: string, } };
 
+export type Subfolder = { name: string, folder: Place, 
+/**
+ * False for a few folders in the user's home, which are not checked.
+ */
+is_repository: boolean, };
+
 export type ToolOutcome = "succeeded" | "failed" | "denied" | "interrupted";
 
 export type TurnOutcome = { "type": "completed" } | { "type": "interrupted" } | { "type": "stopped_by_agent", "data": { reason: string, } } | { "type": "failed", "data": { message: string, } };
@@ -215,7 +249,7 @@ version: string, turn_running: boolean, };
 /**
  * Where a new session works.
  */
-export type Workspace = { "type": "automatic" } | { "type": "folder" } | { "type": "new_worktree", "data": { name: string, } };
+export type Workspace = { "type": "automatic" } | { "type": "folder" } | { "type": "new_worktree", "data": { name: string | null, } };
 
 /**
  * A worktree that Sente created for one session.

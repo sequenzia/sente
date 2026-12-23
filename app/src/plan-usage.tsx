@@ -13,7 +13,7 @@ export function PlanUsage({ usage }: { usage: readonly AgentUsage[] }) {
     return null;
   }
   return (
-    <div className="ml-auto flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-soft">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-soft">
       <span>Plan used</span>
       {windows.map(({ agent, name, used_percent, resets_at }) => {
         const percent = Math.min(100, Math.round(used_percent));

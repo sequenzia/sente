@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::adapter::{Agent, Mode};
-use crate::event::{Approval, Capabilities, EventKind, PlanUsage, Question, QuestionAnswer};
+use crate::event::{Approval, Capabilities, EventKind, Model, PlanUsage, Question, QuestionAnswer};
 
 /// Raised when an older client or daemon could misunderstand a message.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The only host until agents can run on other machines.
 pub const LOCAL_HOST: &str = "local";
@@ -42,6 +42,8 @@ pub enum Request {
     CloseSession {
         session: String,
     },
+    /// Answered with [`Reply::Folders`].
+    ListFolders(Place),
     /// Answered with [`Reply::Folder`].
     InspectFolder(Place),
     /// The user agrees that agents may run code from this folder's project.
@@ -113,6 +115,7 @@ pub enum ActsFor {
 #[ts(export, export_to = "api.ts")]
 pub struct Place {
     pub host: String,
+    /// In a request, this can start with `~` for the user's home folder.
     pub path: PathBuf,
 }
 
@@ -144,8 +147,9 @@ pub enum Workspace {
     /// The folder itself, or a new worktree if another session is active there.
     Automatic,
     Folder,
+    /// Without a name, the daemon chooses one.
     NewWorktree {
-        name: String,
+        name: Option<String>,
     },
 }
 
@@ -166,6 +170,7 @@ pub enum DaemonMessage {
     /// A session is new or has changed.
     Session(Box<SessionInfo>),
     PlanUsage(AgentUsage),
+    Models(AgentModels),
     /// What happened in an open session, oldest first.
     Events {
         session: String,
@@ -180,6 +185,7 @@ pub enum Reply {
     Done,
     Welcome(Welcome),
     Overview(Overview),
+    Folders(FolderList),
     Folder(FolderInfo),
     Session(Box<SessionInfo>),
 }
@@ -199,6 +205,7 @@ pub struct Welcome {
 pub struct Overview {
     pub sessions: Vec<SessionInfo>,
     pub usage: Vec<AgentUsage>,
+    pub models: Vec<AgentModels>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -206,6 +213,14 @@ pub struct Overview {
 pub struct AgentUsage {
     pub agent: Agent,
     pub usage: PlanUsage,
+}
+
+/// What an agent offered when it last started. Agents that never ran are not known yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct AgentModels {
+    pub agent: Agent,
+    pub models: Vec<Model>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -243,6 +258,25 @@ pub enum ErrorCode {
     UncommittedChanges,
     WrongVersion,
     Failed,
+}
+
+/// What is in a folder, for choosing where a session works.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct FolderList {
+    pub folder: Place,
+    pub parent: Option<Place>,
+    /// By name, without hidden ones.
+    pub subfolders: Vec<Subfolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Subfolder {
+    pub name: String,
+    pub folder: Place,
+    /// False for a few folders in the user's home, which are not checked.
+    pub is_repository: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

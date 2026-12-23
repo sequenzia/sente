@@ -4,15 +4,17 @@ import { Chat } from "./chat/chat";
 import { SessionList } from "./chat/session-list";
 import type { Request } from "./daemon/api";
 import type { Daemon, Status } from "./daemon/connection";
+import { NewSession } from "./new-session/new-session";
 import { Overview } from "./overview/overview";
 import { PlanUsage } from "./plan-usage";
 
 export function App({ daemon }: { daemon: Daemon }) {
-  const { status, sessions, usage, chat, unread } = useSyncExternalStore(
+  const { status, sessions, usage, models, chat, unread } = useSyncExternalStore(
     daemon.subscribe,
     daemon.snapshot,
   );
   const [drafts] = useState(() => new Map<string, string>());
+  const [isNew, setNew] = useState(false);
   const request = useCallback((request: Request) => daemon.request(request), [daemon]);
   const onOpen = useCallback((session: string | null) => daemon.open(session), [daemon]);
   const isEmpty = sessions.length === 0;
@@ -21,7 +23,12 @@ export function App({ daemon }: { daemon: Daemon }) {
     <div className="flex h-screen flex-col">
       <header className="flex flex-none flex-wrap items-center gap-x-6 gap-y-3 border-line border-b px-6 py-3">
         <Wordmark onClick={() => onOpen(null)} />
-        <PlanUsage usage={usage} />
+        <div className="ml-auto flex items-center gap-6">
+          <PlanUsage usage={usage} />
+          <Button isOff={status.type !== "connected"} onClick={() => setNew(true)}>
+            New session
+          </Button>
+        </div>
       </header>
       {status.type !== "connected" && (
         <Connection status={status} onRetry={() => daemon.connect()} />
@@ -38,6 +45,16 @@ export function App({ daemon }: { daemon: Daemon }) {
             <Overview sessions={sessions} unread={unread} onOpen={onOpen} request={request} />
           )}
         </div>
+      )}
+      {isNew && (
+        <NewSession
+          sessions={sessions}
+          models={models}
+          open={open || undefined}
+          request={request}
+          onStarted={onOpen}
+          onClose={() => setNew(false)}
+        />
       )}
     </div>
   );

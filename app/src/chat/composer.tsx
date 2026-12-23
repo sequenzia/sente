@@ -18,7 +18,9 @@ export function Composer({ session, isTurnRunning, drafts, request }: Props) {
   const [isSending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const isWaiting = session.state.type === "needs_you" && isTurnRunning;
-  const isBusy = isRunning(session) || isWaiting;
+  // A new session takes its first message while the agent is still starting.
+  const isNew = session.state.type === "starting" && !isTurnRunning;
+  const isBusy = isWaiting || (isRunning(session) && !isNew);
   const isClosed = session.worktree?.removed === true;
   const canSend = !isBusy && !isClosed && !isSending && draft.trim() !== "";
   const hint = isClosed

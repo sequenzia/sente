@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::adapter::{Adapter, Mode, StartOptions, Step, list, new_run, text};
 use crate::event::{
-    Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, PlanUsage,
-    Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
+    Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, Model,
+    PlanUsage, Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
 };
 
 const INITIALIZE: &str = "initialize";
@@ -96,9 +96,15 @@ impl Claude {
                 version: text(response, "/claude_code_version").to_owned(),
                 login,
                 plan: plan.map(str::to_owned),
-                models: list(response, "/models")
+                available_models: list(response, "/models")
                     .iter()
-                    .map(|model| text(model, "/value").to_owned())
+                    // The same as not choosing one.
+                    .filter(|model| text(model, "/value") != "default")
+                    .map(|model| Model {
+                        id: text(model, "/value").to_owned(),
+                        name: text(model, "/displayName").to_owned(),
+                        description: text(model, "/description").to_owned(),
+                    })
                     .collect(),
             }),
         );

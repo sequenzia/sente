@@ -101,7 +101,18 @@ pub struct Ready {
     pub login: LoginKind,
     /// The plan name, if the login is a subscription.
     pub plan: Option<String>,
-    pub models: Vec<String>,
+    /// Older sessions have stored a `models` field, which only had names.
+    #[serde(default)]
+    pub available_models: Vec<Model>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Model {
+    /// What the agent accepts as its model.
+    pub id: String,
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

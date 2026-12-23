@@ -13,8 +13,8 @@ use crate::adapter::{Adapter, Mode, StartOptions, Step, list, new_run, text};
 use crate::claude::choices;
 use crate::environment::Login;
 use crate::event::{
-    Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, PlanUsage,
-    Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
+    Approval, ApprovalKind, ApprovalOption, Capabilities, Choice, EventKind, LoginKind, Model,
+    PlanUsage, Question, QuestionAnswer, Ready, ToolOutcome, TurnOutcome, UsageWindow,
 };
 
 /// JSON-RPC's code for a method the receiver does not have.
@@ -62,7 +62,7 @@ pub struct Codex {
     next_id: i64,
     version: String,
     account: Option<Value>,
-    models: Option<Vec<String>>,
+    models: Option<Vec<Model>>,
     /// Empty until Codex has opened the thread.
     thread: String,
     /// The model Codex chose, which Plan mode has to repeat.
@@ -187,8 +187,15 @@ impl Codex {
                 self.ready(&mut step, raw);
             }
             Some(Call::ListModels) => {
-                let models = list(result, "/data").iter();
-                self.models = Some(models.map(|model| text(model, "/id").to_owned()).collect());
+                let models = list(result, "/data")
+                    .iter()
+                    .filter(|model| model["hidden"] != true)
+                    .map(|model| Model {
+                        id: text(model, "/id").to_owned(),
+                        name: text(model, "/displayName").to_owned(),
+                        description: text(model, "/description").to_owned(),
+                    });
+                self.models = Some(models.collect());
                 self.ready(&mut step, raw);
             }
             Some(Call::ReadConfig) => {
@@ -245,7 +252,7 @@ impl Codex {
                 version: self.version.clone(),
                 login: login(text(account, "/type")),
                 plan: account["planType"].as_str().map(str::to_owned),
-                models: models.clone(),
+                available_models: models.clone(),
             }),
         );
     }

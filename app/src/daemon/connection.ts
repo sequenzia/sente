@@ -1,6 +1,7 @@
 import { add, EMPTY, type Log, withoutUnfinished } from "../chat/log";
 import { withNewReplies } from "../sessions";
 import type {
+  AgentModels,
   AgentUsage,
   ClientMessage,
   DaemonMessage,
@@ -28,6 +29,8 @@ export interface Snapshot {
   status: Status;
   sessions: readonly SessionInfo[];
   usage: readonly AgentUsage[];
+  /** What each agent offered when it last started. */
+  models: readonly AgentModels[];
   chat: Chat | null;
   /** The sessions with a reply that arrived while they were not open. */
   unread: ReadonlySet<string>;
@@ -65,6 +68,7 @@ export class Daemon {
     status: { type: "connecting" },
     sessions: [],
     usage: [],
+    models: [],
     chat: null,
     unread: new Set(),
   };
@@ -163,8 +167,9 @@ export class Daemon {
       case "reply": {
         const { id, reply } = message.data;
         if (reply.type === "overview") {
-          const { sessions, usage } = reply.data;
-          this.#change({ status: { type: "connected" }, usage, ...this.#sessions(sessions) });
+          const { sessions, usage, models } = reply.data;
+          const status = { type: "connected" } as const;
+          this.#change({ status, usage, models, ...this.#sessions(sessions) });
         }
         this.#take(id)?.resolve(reply);
         break;
@@ -189,6 +194,11 @@ export class Daemon {
       case "plan_usage": {
         const others = this.#snapshot.usage.filter(({ agent }) => agent !== message.data.agent);
         this.#change({ usage: [...others, message.data] });
+        break;
+      }
+      case "models": {
+        const others = this.#snapshot.models.filter(({ agent }) => agent !== message.data.agent);
+        this.#change({ models: [...others, message.data] });
         break;
       }
     }

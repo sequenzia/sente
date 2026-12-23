@@ -71,7 +71,7 @@ export function title(session: SessionInfo): string {
 }
 
 export function repository({ project }: SessionInfo): string {
-  return lastPart(project.path);
+  return folderName(project.path);
 }
 
 /** Which copy of the repository the session works in. */
@@ -84,7 +84,7 @@ export function place({ folder, project, worktree }: SessionInfo): string {
   }
   return folder.path.startsWith(`${project.path}/`)
     ? folder.path.slice(project.path.length + 1)
-    : lastPart(folder.path);
+    : folderName(folder.path);
 }
 
 /** One line on what the session is doing, or why it is not. */
@@ -135,6 +135,7 @@ function firstLine(text: string): string {
   return text.trim().split("\n", 1)[0] ?? "";
 }
 
-function lastPart(path: string): string {
+/** The last part of a path. */
+export function folderName(path: string): string {
   return path.split(/[/\\]/).findLast(Boolean) ?? path;
 }

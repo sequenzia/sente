@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use sente_core::adapter::StartOptions;
 use sente_core::api::{
-    AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, OpenRequest, Reply, Sender,
+    AgentModels, AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, OpenRequest, Reply, Sender,
     SessionEvent, SessionState, StopReason,
 };
 use sente_core::environment::Login;
@@ -434,6 +434,10 @@ impl SessionTask {
                 self.starting = false;
                 self.record.agent_version = Some(ready.version);
                 self.ready_id = Some(ready.native_id);
+                self.hub.models(AgentModels {
+                    agent: self.record.info.agent,
+                    models: ready.available_models,
+                })?;
                 if let Some(text) = self.queued.take()
                     && let Some(agent) = &mut self.agent
                 {

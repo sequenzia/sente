@@ -55,9 +55,8 @@ function NoSessions() {
     <div className="flex flex-col gap-3">
       <h1 className="font-semibold text-[28px] leading-tight tracking-tight">No sessions yet</h1>
       <p className="text-soft">
-        Start one from a terminal, inside a repository, with{" "}
-        <code className="text-ink">sente chat claude</code> or{" "}
-        <code className="text-ink">sente chat codex</code>.
+        Start one with "New session" above, or from a terminal with{" "}
+        <code className="text-ink">sente chat claude</code>.
       </p>
     </div>
   );

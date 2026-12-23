@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use sente_core::api::{AgentUsage, Entry, Place, SessionEvent, SessionInfo};
+use sente_core::api::{AgentModels, AgentUsage, Entry, Place, SessionEvent, SessionInfo};
 use sente_core::process::ProcessId;
 use sente_core::recording;
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::now;
 
 /// Each entry upgrades the database by one version. Never change one that has been released.
-const UPGRADES: &[&str] = &["
+const UPGRADES: &[&str] = &[
+    "
     CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
         record TEXT NOT NULL
@@ -36,7 +37,14 @@ const UPGRADES: &[&str] = &["
         agent TEXT PRIMARY KEY,
         usage TEXT NOT NULL
     ) STRICT;
-"];
+",
+    "
+    CREATE TABLE models (
+        agent TEXT PRIMARY KEY,
+        models TEXT NOT NULL
+    ) STRICT;
+",
+];
 
 /// Everything the daemon remembers about a session, apart from its events. New fields need
 /// `#[serde(default)]`, so that older records can still be read.
@@ -197,6 +205,34 @@ impl Storage {
         })
         .collect()
     }
+
+    pub fn save_models(&self, models: &AgentModels) -> Result<()> {
+        self.0.lock().unwrap().execute(
+            "INSERT INTO models (agent, models) VALUES (?1, ?2)
+             ON CONFLICT (agent) DO UPDATE SET models = excluded.models",
+            params![
+                serde_json::to_string(&models.agent)?,
+                serde_json::to_string(&models.models)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn models(&self) -> Result<Vec<AgentModels>> {
+        let connection = self.0.lock().unwrap();
+        let mut query = connection.prepare("SELECT agent, models FROM models")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (agent, models) = row?;
+            Ok(AgentModels {
+                agent: serde_json::from_str(&agent)?,
+                models: serde_json::from_str(&models)?,
+            })
+        })
+        .collect()
+    }
 }
 
 /// Makes sure the file is readable only by the user. SQLite gives its other files the same
@@ -305,6 +341,23 @@ pub mod tests {
     }
 
     #[test]
+    fn chats_from_before_models_had_descriptions_can_still_be_read() {
+        let storage = storage();
+        storage.save(&record()).unwrap();
+        let old = r#"{"type": "agent", "data": {"type": "ready", "data": {
+            "native_id": "1", "version": "2", "login": "subscription", "plan": null,
+            "models": ["default", "opus"]
+        }}}"#;
+        let insert = "INSERT INTO events (session, number, at, entry) VALUES ('s', 1, 0, ?1)";
+        storage.0.lock().unwrap().execute(insert, [old]).unwrap();
+        let events = storage.events_after("s", 0).unwrap();
+        assert!(
+            matches!(&events[0].entry, Entry::Agent(EventKind::Ready(ready))
+            if ready.native_id == "1" && ready.available_models.is_empty())
+        );
+    }
+
+    #[test]
     fn numbering_continues_after_a_crash_before_the_session_was_saved() {
         let storage = storage();
         storage.save(&record()).unwrap();
@@ -351,7 +404,7 @@ pub mod tests {
         let path = folder.join("test.db");
         Storage::open(&path).unwrap().save(&record()).unwrap();
 
-        let newer = [UPGRADES[0], "CREATE TABLE added (id INTEGER) STRICT;"];
+        let newer = [UPGRADES, &["CREATE TABLE added (id INTEGER) STRICT;"]].concat();
         let storage = Storage::prepare(Connection::open(&path).unwrap(), &newer).unwrap();
         assert_eq!(storage.records().unwrap(), [record()]);
         drop(storage);

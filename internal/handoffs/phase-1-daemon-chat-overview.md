@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 to 9 are built](#part-b-progress). Step 10 is next.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 to 10 are built](#part-b-progress). Step 11 is next.
 
 ## Start here
 
@@ -221,6 +221,27 @@ Forty-three faults were added on purpose, one at a time, including eleven from s
 **Not tested:** a click on a link in the app's own window, and a real Claude approval in the chat, because the user's settings allow every command. The probe covers that approval without the page.
 
 **Known limit:** the unfinished reply is parsed again for every frame. At 900 words a second, a single reply of more than about 3,000 words drops below 60 frames, to about 30.
+
+**Step 10, new session:** built on 2026-12-23. "New session" at the top opens a dialog with the repository, the agent, its model, the mode, and the folder itself or a new worktree. It suggests what the open session uses, or else the newest one. In a folder where another session is active, it suggests a worktree. An untrusted project is asked about in the dialog, and the button then says "Trust and start". The mock-up had no layout for this dialog.
+
+To support it, the daemon lists folders and remembers the models that each agent offered when it last started. The name of a worktree is now optional. This is version 3 of the daemon protocol.
+
+| Tested | Result |
+|---|---|
+| Real Claude and Codex, started from an empty Sente through the page | Both were trusted, ran, and then created a file in a new worktree and not in the folder. `~/.codex/config.toml` did not change |
+| The first message, typed while the agent still starts | It is sent |
+| Double clicks and repeated Enter on "Start" | One session each time |
+| A refused worktree name, a missing folder, a folder outside Git, an agent that is not installed | Each is explained. After a refused name, the dialog keeps what was entered |
+| Upgrade from the step 9 daemon | It is replaced, and an old chat still opens |
+| The built page under the app's content policy | Works, without a violation |
+| `sente probe`, because both adapters changed | All nine checks pass for both agents |
+
+Thirty faults were added on purpose, one at a time. One went unnoticed at first, and now a test notices each one.
+
+**Known limits:**
+- An agent's models are listed once it has run with this version. Until then the dialog offers only "Default".
+- The dialog does not offer the reasoning effort. The protocol has it.
+- `Desktop`, `Documents` and `Downloads` are never marked as repositories in the folder list, because looking inside makes macOS ask for permission.
 
 ## Checks
 

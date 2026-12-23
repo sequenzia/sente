@@ -144,13 +144,18 @@ impl Probe {
         let options = self.options(&workspace.repo(), Mode::Auto);
         let (session, ready) = self.open("1-start", options).await?;
         session.stop().await?;
-        ensure!(!ready.models.is_empty(), "no models were listed");
+        ensure!(!ready.available_models.is_empty(), "no models were listed");
         ensure!(!ready.version.is_empty(), "no version was reported");
+        let models: Vec<_> = ready
+            .available_models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
         Ok(format!(
             "version {}, plan {}\nmodels: {}",
             ready.version,
             ready.plan.as_deref().unwrap_or("none"),
-            ready.models.join(", ")
+            models.join(", ")
         ))
     }
 

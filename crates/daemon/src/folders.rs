@@ -1,14 +1,18 @@
 //! Finds the project a folder belongs to, and creates and removes worktrees.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use sente_core::adapter::Agent;
-use sente_core::api::{ApiError, ErrorCode, Worktree};
+use sente_core::api::{ApiError, ErrorCode, FolderList, Place, Subfolder, Worktree};
 use sente_core::environment::{Environment, Login};
 use tokio::process::Command;
 
 const BRANCH_PREFIX: &str = "sente/";
+
+/// macOS asks the user for permission as soon as a program looks inside one of these.
+const PROTECTED: [&str; 3] = ["Desktop", "Documents", "Downloads"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
@@ -18,6 +22,60 @@ pub struct Folder {
     /// The main repository, which is another folder than `root` in a linked worktree.
     pub project: PathBuf,
     pub is_repository: bool,
+}
+
+/// The full path of an existing folder. `~` is the user's home folder, as in a shell.
+pub fn resolve(path: &Path) -> Result<PathBuf> {
+    let full = match (path.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_owned(),
+    };
+    ensure!(
+        full.is_absolute(),
+        "{} is not a full path. It has to start with / or ~",
+        path.display()
+    );
+    let full = match full.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            bail!("{} does not exist", path.display())
+        }
+        full => full.with_context(|| format!("could not open {}", path.display()))?,
+    };
+    ensure!(full.is_dir(), "{} is not a folder", path.display());
+    Ok(full)
+}
+
+/// Can wait for a long time, because macOS may first ask the user for permission.
+pub fn list(path: &Path) -> Result<FolderList> {
+    let folder = resolve(path)?;
+    let is_home = std::env::home_dir()
+        .and_then(|home| home.canonicalize().ok())
+        .is_some_and(|home| home == folder);
+    let entries = std::fs::read_dir(&folder)
+        .with_context(|| format!("could not look into {}", folder.display()))?;
+    let mut subfolders: Vec<_> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            // Paths are sent as text, so a name that is not valid text cannot be used.
+            let name = entry.file_name().into_string().ok()?;
+            let path = entry.path();
+            if name.starts_with('.') || !path.is_dir() {
+                return None;
+            }
+            let is_protected = is_home && PROTECTED.contains(&name.as_str());
+            Some(Subfolder {
+                is_repository: !is_protected && path.join(".git").exists(),
+                folder: Place::local(path),
+                name,
+            })
+        })
+        .collect();
+    subfolders.sort_by_cached_key(|subfolder| subfolder.name.to_lowercase());
+    Ok(FolderList {
+        parent: folder.parent().map(Place::local),
+        folder: Place::local(folder),
+        subfolders,
+    })
 }
 
 /// Runs Git with the user's own environment, which their hooks and filters may need.
@@ -41,10 +99,7 @@ impl Git<'_> {
     }
 
     pub async fn inspect(&self, path: &Path) -> Result<Folder> {
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("could not open {}", path.display()))?;
-        ensure!(path.is_dir(), "{} is not a folder", path.display());
+        let path = resolve(path)?;
         let query = [
             "rev-parse",
             "--path-format=absolute",

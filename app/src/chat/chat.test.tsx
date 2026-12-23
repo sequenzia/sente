@@ -116,3 +116,13 @@ test("commands that still run in the background can be stopped, but not during a
   expect(working).toContain("Still running: pnpm dev, cargo watch");
   expect(working).not.toContain("Stop all");
 });
+
+test("a new session takes its first message while the agent starts, and only one", () => {
+  const starting = session({ state: { type: "starting" } });
+  const first = markup(starting);
+  expect(first).toContain("Message Claude");
+  expect(text(first)).toMatch(/Send$/);
+  const from = { client: "app", acts_for: "person" as const };
+  const sent = markup(starting, { type: "prompt", data: { text: "Hello", from } });
+  expect(text(sent)).toMatch(/Stop$/);
+});

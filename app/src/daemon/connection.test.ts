@@ -30,7 +30,7 @@ class TestShell implements Shell {
   }
 }
 
-const EMPTY: Reply = { type: "overview", data: { sessions: [], usage: [] } };
+const EMPTY: Reply = { type: "overview", data: { sessions: [], usage: [], models: [] } };
 
 let shell: TestShell;
 let daemon: Daemon;
@@ -56,7 +56,10 @@ afterEach(() => {
 
 test("changes replace what the overview said", async () => {
   const old = session({ id: "a", state: { type: "working" } });
-  await connected({ type: "overview", data: { sessions: [old, session({ id: "b" })], usage: [] } });
+  await connected({
+    type: "overview",
+    data: { sessions: [old, session({ id: "b" })], usage: [], models: [] },
+  });
   expect(daemon.snapshot().status.type).toBe("connected");
 
   const changed = { ...old, state: { type: "idle" as const } };
@@ -84,7 +87,10 @@ test("each request gets its own answer", async () => {
 });
 
 test("a lost connection is opened again, and nothing waits forever", async () => {
-  await connected({ type: "overview", data: { sessions: [session({ id: "a" })], usage: [] } });
+  await connected({
+    type: "overview",
+    data: { sessions: [session({ id: "a" })], usage: [], models: [] },
+  });
   const unanswered = daemon.request({ type: "stop_agent", data: { session: "a" } });
   vi.setSystemTime(Date.now() + 60_000);
   shell.tell({ type: "closed" });
@@ -175,7 +181,7 @@ test("a chat that cannot be loaded says why", async () => {
 
 test("a session that finishes elsewhere has a new reply until it is opened", async () => {
   const working = session({ id: "a", state: { type: "working" } });
-  await connected({ type: "overview", data: { sessions: [working], usage: [] } });
+  await connected({ type: "overview", data: { sessions: [working], usage: [], models: [] } });
   const idle = { ...working, state: { type: "idle" as const } };
   shell.tell({ type: "message", data: { type: "session", data: idle } });
   expect([...daemon.snapshot().unread]).toEqual(["a"]);
@@ -207,4 +213,16 @@ test("late events of the session that was open before are ignored", async () => 
   daemon.open("b");
   tellEvents("a", numbered([say("1", "One")]));
   expect(texts()).toEqual([]);
+});
+
+test("the models of one agent do not replace those of another", async () => {
+  const opus = { id: "opus", name: "Opus", description: "" };
+  const claude = { agent: "claude" as const, models: [opus] };
+  const codex = { agent: "codex" as const, models: [] };
+  await connected({ type: "overview", data: { sessions: [], usage: [], models: [claude] } });
+  shell.tell({ type: "message", data: { type: "models", data: codex } });
+  expect(daemon.snapshot().models).toEqual([claude, codex]);
+  const changed = { ...claude, models: [] };
+  shell.tell({ type: "message", data: { type: "models", data: changed } });
+  expect(daemon.snapshot().models).toEqual([codex, changed]);
 });

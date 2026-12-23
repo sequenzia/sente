@@ -148,7 +148,7 @@ async fn main() -> Result<ExitCode> {
                 effort,
                 folder: Place::local(cwd.canonicalize()?),
                 workspace: match worktree {
-                    Some(name) => Workspace::NewWorktree { name },
+                    Some(name) => Workspace::NewWorktree { name: Some(name) },
                     None if here => Workspace::Folder,
                     None => Workspace::Automatic,
                 },

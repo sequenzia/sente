@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use sente_core::api::{
-    AgentUsage, ApiError, DaemonMessage, ErrorCode, FolderInfo, LOCAL_HOST, NewSession, Overview,
-    Place, Reply, Sender, SessionInfo, SessionState, Workspace,
+    AgentModels, AgentUsage, ApiError, DaemonMessage, ErrorCode, FolderInfo, FolderList,
+    LOCAL_HOST, NewSession, Overview, Place, Reply, Sender, SessionInfo, SessionState, Workspace,
 };
 use sente_core::environment::Environment;
 use sente_core::session::capabilities;
 use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::folders::{Folder, Git};
+use crate::folders::{self, Folder, Git};
 use crate::location::Location;
 use crate::server::{Answer, Client};
 use crate::session::{Action, Message, Origin, SessionTask};
@@ -40,6 +40,7 @@ struct State {
     sessions: HashMap<String, Session>,
     watchers: Vec<Client>,
     usage: Vec<AgentUsage>,
+    models: Vec<AgentModels>,
 }
 
 struct Session {
@@ -54,6 +55,7 @@ impl Hub {
         let storage = Storage::open(&location.database())?;
         let records = storage.records()?;
         let usage = storage.usage()?;
+        let models = storage.models()?;
         let hub = Arc::new(Self {
             storage,
             settings,
@@ -61,6 +63,7 @@ impl Hub {
             environment: OnceCell::new(),
             state: Mutex::new(State {
                 usage,
+                models,
                 ..State::default()
             }),
             creating: tokio::sync::Mutex::new(()),
@@ -149,6 +152,7 @@ impl Hub {
                 .map(|session| session.info.clone())
                 .collect(),
             usage: state.usage.clone(),
+            models: state.models.clone(),
         })));
         state.watchers.retain(|watcher| watcher.id() != client.id());
         state.watchers.push(client);
@@ -175,6 +179,21 @@ impl Hub {
         Ok(())
     }
 
+    /// Remembers what an agent offers, for choosing a model before it runs.
+    pub fn models(&self, new: AgentModels) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.models.contains(&new) {
+            return Ok(());
+        }
+        self.storage.save_models(&new)?;
+        for watcher in &state.watchers {
+            watcher.send(DaemonMessage::Models(new.clone()));
+        }
+        state.models.retain(|models| models.agent != new.agent);
+        state.models.push(new);
+        Ok(())
+    }
+
     /// Passes a request on to its session, which answers it.
     pub fn ask(&self, id: &str, action: Action, from: Sender, client: Client, answer: Answer) {
         let state = self.state.lock().unwrap();
@@ -189,6 +208,12 @@ impl Hub {
             answer,
         };
         session.messages.send(request).ok();
+    }
+
+    pub async fn list_folders(&self, place: Place) -> Result<FolderList, ApiError> {
+        check_host(&place)?;
+        let list = tokio::task::spawn_blocking(move || folders::list(&place.path));
+        Ok(list.await.context("could not list the folder")??)
     }
 
     pub async fn inspect(&self, place: &Place) -> Result<FolderInfo, ApiError> {
@@ -210,10 +235,7 @@ impl Hub {
     }
 
     async fn folder(&self, place: &Place) -> Result<Folder, ApiError> {
-        if place.host != LOCAL_HOST {
-            let message = format!("The host {} is not known.", place.host);
-            return Err(ApiError::new(ErrorCode::Failed, message));
-        }
+        check_host(place)?;
         Ok(Git(self.environment().await?).inspect(&place.path).await?)
     }
 
@@ -239,7 +261,7 @@ impl Hub {
         let _creating = self.creating.lock().await;
         let name = match &new.workspace {
             Workspace::Folder => None,
-            Workspace::NewWorktree { name } => Some(Some(name.as_str())),
+            Workspace::NewWorktree { name } => Some(name.as_deref()),
             Workspace::Automatic => {
                 (folder.is_repository && self.is_folder_busy(&folder.root)).then_some(None)
             }
@@ -310,6 +332,14 @@ impl Hub {
             ended.await.ok();
         }
     }
+}
+
+fn check_host(place: &Place) -> Result<(), ApiError> {
+    if place.host == LOCAL_HOST {
+        return Ok(());
+    }
+    let message = format!("The host {} is not known.", place.host);
+    Err(ApiError::new(ErrorCode::Failed, message))
 }
 
 /// A turn is running, or an approval or question is waiting.
