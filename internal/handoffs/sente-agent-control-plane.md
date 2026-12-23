@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phase 0 is done.** This file is the design reference. Every Phase 0 check passed on Mac on 2026-12-22. See [Phase 0 results](#phase-0-results). Phase 1 is in progress. Its plan and results so far are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md).
+**The design is agreed, and Phases 0 and 1 are built.** This file is the design reference. See the [Phase 0 results](#phase-0-results) and the [Phase 1 results](#phase-1-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Phase 2 needs its own plan and the user's go-ahead.
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 
@@ -34,15 +34,15 @@ Sente is a custom control plane for managing and orchestrating several coding ag
 | Mac first, then Windows, remote later | Decided 2026-12-22 |
 | Moving a chat to the terminal is one-way | Decided 2026-12-22 |
 | Personal use first, trusted users later | Decided 2026-12-22 |
-| Close keeps agents running, quit asks, reboot offers resume | Decided 2026-12-22; may be simplified at first |
+| Close keeps agents running, quit asks, reboot offers resume | Decided 2026-12-22; built. Quitting from the Dock does not ask |
 | Remote means agents on another machine, controlled from the Mac | Decided 2026-12-22 |
 | First workflow: issue to reviewed PR, run by a lead agent | Decided 2026-12-22 |
 | Agents work autonomously within limits and ask only when necessary | Decided 2026-12-22 |
 | React with TypeScript for the UI | Decided 2026-12-22 |
 | Rust for the backend | Strong preference |
-| Tauri for the desktop shell | Leaning; passed the Phase 0 check on Mac, with xterm.js in WebGL mode. Electron is the fallback |
-| Separate daemon that owns the agents | Suggested |
-| `claude-codes` behind our own adapter | Suggested; worked in Phase 0 |
+| Tauri for the desktop shell | Leaning; used in Phase 1, and passed the checks of both phases on Mac. Electron is the fallback |
+| Separate daemon that owns the agents | Suggested; built in Phase 1 |
+| `claude-codes` behind our own adapter | Suggested; worked in Phases 0 and 1 |
 | herdr-core for terminals | Suggested; passed the Phase 0 checks on Mac |
 | Overview of all sessions as the home screen | Decided 2026-12-22 |
 | Worktrees in Phase 1 | Decided 2026-12-22 |
@@ -424,6 +424,19 @@ The page had a chat with 300 messages and one streaming in Markdown, next to ter
 
 - Use the WebGL add-on for every visible terminal. Browsers limit how many WebGL views a page can have, so release the hidden ones. We tested 8.
 - This measures the page's own frames, up to 60 a second. It was run on one fast Mac.
+
+## Phase 1 results
+
+Checked on 2026-12-23 with Claude Code 2.1.357 and Codex 0.180.0. The daemon, the command line and the app work with both agents. The [twelve final checks](phase-1-daemon-chat-overview.md#final-checks) list what was tested and how.
+
+What matters for later phases:
+
+- **A killed daemon does not stop a busy Claude.** It finishes its turn, and nobody records the rest. The next daemon stops it. Decide before unattended runs (Phase 4) whether a second program should watch the daemon.
+- **WebKit is not Chrome.** Two layout faults only showed in the app's own engine: an empty strip in question cards, and a quit question that was 2 pixels high. Check terminals there too.
+- **A window that nobody can see is not drawn.** WebKit stops frames for hidden and covered windows, so nothing may depend on them.
+- **macOS gives no chance to ask when the user quits from the Dock** without another dependency. The agents keep running then.
+- **Sente knows an agent's models only once that agent has run,** because neither agent lists them without starting.
+- The three points under [Needs a decision in Phase 1](#needs-a-decision-in-phase-1) are settled: Sente asks for trust itself and passes it to Codex for one session, the labels say when a permission is permanent, and the chat says when the user's own Claude rules allow everything.
 
 ## Open questions
 

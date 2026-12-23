@@ -1,6 +1,6 @@
 # Phase 1: daemon, chat and overview
 
-Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. In Part B, [steps 7 to 11 are built](#part-b-progress). Step 12 is next.
+Written 2026-12-22. **Approved by the user the same day,** with every recommendation below. [Part A is built](#part-a-results), and the user tried it on 2026-12-22. [Part B is built](#part-b-progress) too, and all twelve [final checks](#final-checks) pass. Phase 1 is done once the user has used the app for real work in at least two repositories.
 
 ## Start here
 
@@ -156,14 +156,14 @@ Built on 2026-12-22. Everything in steps 1 to 6 works with both real agents, and
 | Tested with real agents | Result |
 |---|---|
 | Two terminals on one session | Both show the same chat. An answer given in one shows in the other |
-| Daemon killed during a reply | No agent process left within 3 seconds, the session shows as interrupted, and the conversation is remembered |
+| Daemon killed during a short reply | No agent process left within 3 seconds, the session shows as interrupted, and the conversation is remembered. [Longer work takes longer](#final-checks) |
 | Idle agents, with the limit set to 4 seconds | Stopped. Kept while a command it reported was still running |
 | Trust | `~/.codex/config.toml` did not change |
 
 Stand-in agents cover the rest in `crates/daemon/tests/daemon.rs`, including joining in the middle of a reply, two answers to one approval, worktrees and file permissions. Twelve faults were added on purpose, one at a time, and a test noticed each one.
 
 **What we learned:**
-- A busy Claude does keep running after its daemon dies, and takes about 3 seconds to stop. Codex exits by itself.
+- A busy Claude keeps running after its daemon dies, until its turn ends. Codex exits at once.
 - The crates we use to launch agents look for them in the `PATH` of the daemon, not of the agent. The app would not have found them from Finder. Sente now looks them up itself.
 - Codex counts its requests from 0 again after every restart. An old window could have answered a new approval, so Sente makes the IDs unique.
 - Claude can start a turn by itself, for example when a background command ends.
@@ -265,6 +265,29 @@ Eleven faults were added to the page on purpose, one at a time, and a test notic
 **Not tested:** closing the window in full screen, and coming back with a click in the Dock.
 
 **Known limit:** a message that was typed but not sent is lost when quitting.
+
+## Final checks
+
+Step 12, on 2026-12-23, with Claude Code 2.1.357 (`haiku`) and Codex 0.180.0 (`gpt-6-luna`), on scratch data and throwaway repositories. "In the app" means a copy of the real app, started with only the environment that Finder gives. It was controlled from a script, because the terminal may not send clicks.
+
+| # | Check | Result | How we know that it can fail |
+|---|---|---|---|
+| 1 | Four sessions at once, in the app | Pass. Two Claude and two Codex, two in each of two repositories | With three prompts sent, it reports that not all four work |
+| 2 | Quit during all four turns and keep them running, in the app | Pass. After 24 seconds without the app, all four replies of 300 lines were complete | All four were still at work when the app quit, so the rest arrived without it |
+| 3 | A second window joins during a reply | Pass for both agents. Both windows built exactly the finished text | Without what the daemon sends on joining, the text differs |
+| 4 | Daemon killed during a turn | Pass once a daemon runs again. See below | The agent and its command are seen running before and just after |
+| 5 | Two clients answer at the same moment | Pass, for a Codex approval and a Claude question. One wins, the other is told, and the command ran once | A second approval raises the count to two |
+| 6 | A pending approval after restarting the app | Pass. It was still there, nothing had run, and a click in the app allowed it | The card is gone after the answer |
+| 7 | Agents found when opened from Finder | Pass, for both | With no agent installed, the session says that it was not found |
+| 8 | Trust | Pass. `~/.codex/config.toml` did not change, and an untrusted folder was refused and stayed untrusted | Phase 0, where Codex did save a folder |
+| 9 | Busy folders and worktrees | Pass. The dialog chose a new worktree, and removing one with an uncommitted change was refused | A quiet folder is offered as it is, and `--discard-changes` does remove the worktree |
+| 10 | Idle agents, with the real limit of 15 minutes | Pass. After 15.6 minutes, the idle Claude was gone. A Claude and a Codex that had left a command running were still there. With a limit of 4 seconds, both agents were stopped, and remembered the conversation at the next prompt | After 14.5 minutes, all three were still running |
+| 11 | 300 messages while a reply streams, in the app | Pass. 60 frames a second, and none took longer than 25 ms. The agent was a stand-in | A page slowed down on purpose drops to 33 |
+| 12 | Other users on the Mac | Pass, judged by the access rights. The folder, the database and the socket are open to the user only | An ordinary file is reported as open |
+
+**A killed daemon and a busy Claude (check 4).** Codex ends at once. Claude does not notice until its turn ends: 26 seconds later for a long reply, and 44 for a command that slept for 41. The next daemon stops it. It took 2.8 seconds, the command never finished, and the conversation went on. An open app starts that daemon by itself, here within half a second. If the daemon ended less than 5 seconds after the app connected, the app offers "Try again" instead. So the gap is mostly there if the daemon is killed while the app is closed. Then Claude finishes its turn, and Sente's history does not show the end of it. A small second program that watches the daemon could close the gap.
+
+**Not tested:** a real usage limit, logging in as another user, logging out or restarting the Mac, closing the window in full screen, returning by a click in the Dock, and a Claude approval in the app (the user's settings allow almost everything, so a Claude question was used).
 
 ## Checks
 
