@@ -1,0 +1,200 @@
+# Phase 2: terminals
+
+Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is in progress.
+
+## Start here
+
+Phase 2 adds the agents' own terminal interface to Sente. You can start Claude or Codex in a terminal, or move an existing chat to one. Terminal sessions sit in the same overview as the chats, and show there when they need you.
+
+1. Read this file. It covers how to do Phase 2.
+2. Read [sente-agent-control-plane.md](sente-agent-control-plane.md) for the design, mainly "Terminal mode" and "Opening a chat in the terminal", and the [Phase 0 results](sente-agent-control-plane.md#terminals) for terminals.
+3. Stop where the steps say so. Part B does not start until the user has tried Part A.
+
+Already decided, and not open again: both chat and terminal modes, moving only from chat to terminal, xterm.js in WebGL mode, and one protocol for every client.
+
+## Decisions
+
+| # | Question | Recommendation | Why |
+|---|---|---|---|
+| 1 | What should run the terminals? | herdr-core (`hc`), used from one module only, so that it can be replaced | It already repaints a terminal when you come back, settles its size between several viewers, reads the agents' status, and keeps terminals alive when our daemon ends. With `portable-pty` we would write all of that, and every daemon update would end the terminals. The risk is its age: version 0.1.23, first published in October, with an API marked as preview |
+| 2 | Which copy of herdr-core? | The one you have installed, as with `claude` and `codex`. Sente checks its version and features, and says so if it does not fit. Include a fixed copy in the app before anyone else uses Sente | Nothing to package or sign now. The price is that `hc update` can change it under us, so a new `sente probe terminals` checks it |
+| 3 | What happens to a chat that moves? | It stays one session. The terminal becomes its main view, and the chat so far can still be read | One row in the overview, and one owner for the worktree |
+| 4 | Can a new session start in a terminal? | Yes. "New session" gets a choice between chat and terminal, and starts with chat | Otherwise you would have to start a chat only to move it |
+| 5 | Plain shell terminals too, for example for a dev server? | Not in Phase 2 | The same parts would carry it, so it is cheap to add later. It needs its own decisions, such as where such a terminal belongs and when it ends |
+| 6 | Should idle terminals be stopped after 15 minutes, like idle chats? | No. A terminal runs until you or its program ends it | Restarting a chat's agent is invisible. A terminal would visibly close, with whatever you had typed. An idle Claude uses about 140 MB |
+| 7 | Which new dependencies? | The four packages below for the page, none for Rust | Each is listed with its use |
+| 8 | May the checks run real turns on the user's Claude and ChatGPT plans? | Yes, short ones with the smallest models, as in Phase 1 | Status, moving and resuming need real agents |
+
+### Dependencies
+
+| Package | Use |
+|---|---|
+| `@xterm/xterm` 6.0 | The terminal |
+| `@xterm/addon-webgl` 0.19 | Drawing it. In Phase 0, only WebGL was fast enough |
+| `@xterm/addon-fit` 0.11 | Rows and columns for the space there is |
+| `@xterm/addon-unicode11` 0.9 | Emoji widths that match herdr-core's |
+
+Ask before adding anything else. The module that talks to herdr-core is ours, because its protocol is small: JSON messages and frames with a 9-byte header.
+
+## What was tested for this plan
+
+Checked on 2026-12-23 with herdr-core 0.1.23, Claude Code 2.1.357, Codex 0.180.0 and Tauri 2.13.1, in a separate herdr-core session. No message was sent to a model.
+
+| Question | Result |
+|---|---|
+| Can the app move terminal output to the page fast enough? | Yes. As raw bytes through a Tauri channel, 187 MB a second in pieces of 64 KB, and 36 MB in pieces of 16 KB. A key press and its echo take under 1 ms within the app |
+| Can the page slow the sender down? | Yes. The sender waited until the page had confirmed what it received |
+| Can Sente know a Codex session's ID from the start? | Yes. `thread/start` and then `thread/name/set` store an empty session, without using the model. `codex resume <id>` opens it. Claude takes `--session-id` |
+| Does Codex accept trust for one session in the terminal? | Yes, with `-c projects=…`. It did not ask, and `~/.codex/config.toml` did not change |
+| Does Claude's trust question reach us? | Yes, as `blocked`, `permission`, "trust this folder" |
+| Does Codex's terminal run on its own? | **Not always.** It can use a shared background server. `--no-daemon` prevents that |
+| Do our variables reach the programs in the terminal? | herdr-core uses the login shell's variables, not ours. But the `XDG_…` variables that move its files do leak. Its API cannot remove a variable, but `/usr/bin/env -u NAME` can |
+| Does Shift+Enter make a new line? | Codex accepts it in the extended form, and also Option+Enter and Ctrl+J. The stable xterm.js sends a plain Enter, so Sente needs a small rule. Only the beta (6.1) knows the extended keyboard mode |
+| What survives if herdr-core's server is killed? | Everything. It starts again at the next request, with all terminals |
+| What survives if the process that holds the terminals is killed? | Nothing. Every terminal ends with the reason `holder_lost`. Sente has to start them again by their IDs |
+| How long can the socket's path be? | 103 bytes on a Mac. Keep it short, such as `~/.sente/hc.sock` |
+
+## What to build
+
+```mermaid
+flowchart TB
+    X["xterm.js in the page"]
+    A["app window"]
+    CLI["sente command line"]
+    D["daemon"]
+    H["herdr-core, in a session of its own"]
+    T1["claude"]
+    T2["codex"]
+    X <-->|"raw bytes, one channel per terminal"| A
+    A <-->|"one connection per open terminal"| D
+    CLI <-->|"one connection per open terminal"| D
+    D <-->|"start, status, end, and bytes"| H
+    H --> T1
+    H --> T2
+
+    classDef ui fill:#dbeafe,stroke:#1e3a8a,color:#000
+    classDef core fill:#dcfce7,stroke:#14532d,color:#000
+    classDef agent fill:#fef3c7,stroke:#78350f,color:#000
+    class X,A,CLI ui
+    class D,H core
+    class T1,T2 agent
+```
+
+### Daemon protocol
+
+This becomes version 4, because an older client could not show a terminal session.
+
+- **A terminal gets its own connection.** After `hello`, `attach_terminal` turns that connection into a stream of frames: output, input, size, and how much the client has processed. A busy terminal can then never delay an approval, and a client that is too slow gets a fresh picture instead of a backlog.
+- **Everything else stays as it is.** Starting, moving, stopping and watching a terminal session are normal requests. Its state arrives in the same overview.
+- **New requests:** `move_to_terminal`, and `start_terminal` to start an ended one again. `start_session` gets a choice between chat and terminal.
+- **Nothing is stored in Sente's database** of what a terminal shows. herdr-core keeps the screen and its history in its own folder, which only the user can open.
+
+### Adapters
+
+Each adapter also returns the command for a terminal, from the same start options as the chat: folder, mode, model, effort, ID and trust. Two new capabilities tell the UI what it can offer, instead of the agent's name: whether a mode exists in the terminal, and whether the agent says why it is waiting.
+
+Codex in the terminal has flags for "Auto mode" and "Asks before acting". No flag for "Plan only" is known yet. If step 1 finds none, that choice is not offered there.
+
+### Session states
+
+| The agent reports | Sente shows |
+|---|---|
+| Nothing yet | Starting |
+| `working` | Working |
+| `blocked` | Needs you, with the agent's reason if it gives one |
+| `idle`, `done` | Idle |
+| `error` | Failed, with the message |
+| The program ended by itself | Idle, with "Ended", and a button to start it again |
+| The terminal was lost, for example after a restart of the Mac | Interrupted, with the same button |
+
+A terminal session that needs you opens its terminal. Its card has no answer buttons, because Sente never types an answer for the user. That includes Claude's trust question.
+
+### Moving a chat
+
+1. If a turn is running or a command was left behind, say which one, and ask. Both end with the chat's process.
+2. Interrupt the turn, stop the agent, and wait until its processes are gone. Only one process may write to a session.
+3. Start the terminal with the same ID, folder, mode, model and effort. In Phase 0, Codex fell back to the user's default effort.
+4. Only once the terminal runs, make the chat read-only. If the program could not be started at all, the chat stays a chat.
+
+A chat without any message has no conversation to resume, so the terminal starts a new one with a known ID.
+
+### herdr-core
+
+- **Its own session,** with its own socket. Sente never talks to the user's running Herdr, and does not use the `XDG_…` variables.
+- **No messages of its own.** Herdr can type notes into an agent's terminal. Sente turns that off for each terminal it starts.
+- **Recognizing terminals:** each one carries the ID of its Sente session as a label. A new daemon finds them again that way.
+- **Ending:** Sente stops its herdr-core once no terminal is left. "Stop agents" ends the terminals too. A running terminal keeps the daemon alive, like any agent.
+
+### In the app
+
+- One terminal is shown at a time. Leaving a session detaches it, and coming back repaints it.
+- Everything typed goes to the terminal, except ⌘ shortcuts. ⌘C copies the selection, and ⌘V pastes.
+- Option types special characters, as in the Mac's own Terminal.
+- Links open in the browser, and only `http` and `https`.
+- A program may put text on the clipboard, but never read it.
+- Colors follow the light or dark appearance of the app.
+- xterm.js adds style elements, which the page's security policy blocks today. Allow no more than it needs, and keep scripts as strict as they are.
+
+## Steps
+
+Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI tests after each step.
+
+**Part A: the daemon, without a UI**
+
+1. **Open questions, with real agents.** Plan mode in Codex's terminal, whether Claude accepts the same new-line keys, which statuses both agents send during a real turn, whether removing `ANTHROPIC_API_KEY` works as in the chat, and whether `hc update` leaves Sente's session alone. **Stop if an answer contradicts this plan.**
+2. **herdr-core module.** Connect, start, list, end, follow events, and pass bytes in both directions. Record real frames, and replay them in the tests.
+3. **Terminal sessions.** The commands from the adapters, the states, protocol version 4, and finding terminals again after a crash. The automated tests use a stand-in for herdr-core, so that they can never reach the user's own.
+4. **Moving a chat.**
+5. **Command line.** `sente chat --terminal`, `sente move <id>`, and `sente open <id>`, which shows a terminal session in your own terminal. Add `sente probe terminals`.
+
+**Stop and show the user:** one Claude terminal open in two windows, and still there after the daemon was killed.
+
+**Part B: the app**
+
+6. **The terminal view.** Show, type, resize, leave and come back. **Stop and show the user,** because this is the part that has to feel right.
+7. **Everything around it.** The choice in "New session", "Open in terminal" in the chat, the states in the overview, and quitting.
+8. **Details.** Copy and paste, links, new-line keys, emoji widths, light and dark, and very fast output.
+9. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
+
+## Checks
+
+For each one, first show that the check can fail.
+
+1. Both agents start in a terminal with the chosen folder, mode, model and effort, and with the ID that Sente stored.
+2. Both agents remember the conversation after moving from a chat. At no moment do two processes have the same session open.
+3. Moving during a turn, or with a command left running, asks first and names it.
+4. Working, needs you and idle show in the overview within a second, for both agents.
+5. Quit the app during a turn and open it again. The screen matches one that was never closed, compared by a program.
+6. Kill the daemon, and then herdr-core's server. The terminals keep running and are found again. Kill the process that holds them: the sessions show as interrupted, and remember the conversation after starting again.
+7. While one terminal prints 50 MB, an approval in another session arrives as fast as before, and the memory of the app and the daemon stays limited.
+8. New-line keys, Esc, Ctrl+C, arrows, accents, copying, and pasting several lines work in both agents. Pasting never sends a message by itself.
+9. Emoji, wide characters, colors and resizing look right in the Mac app, at 60 frames a second while an agent writes.
+10. `~/.codex/config.toml` stays unchanged. Claude's trust question shows in the overview.
+11. The user's own Herdr has the same terminals and settings as before.
+12. The programs in a terminal get no variables from Sente or from a Claude Code session, and use the subscription.
+13. Sessions from Phase 1 still open after the upgrade, and its automated tests still pass.
+14. Nothing is left running after "Stop agents".
+
+## Not in Phase 2
+
+- Plain shell terminals, unless decision 5 changes.
+- Several terminals side by side.
+- Moving from a terminal back to a chat.
+- Search in a terminal, and dropping files into it.
+- Reading a terminal aloud with VoiceOver. xterm.js has a mode for it, which costs speed.
+- Windows and remote machines. Keep the paths and the socket behind the existing `location.rs`.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| herdr-core changes or is abandoned | One module knows it, `sente probe terminals` checks each version, and `portable-pty` stays the fallback |
+| Its holder process crashes and ends every terminal | The conversations are safe, because the agents store them. Sente starts them again by ID. What was typed but not sent is lost |
+| Resizing makes an agent print its screen again, so the history shows lines twice | Tell herdr-core the size before the agent starts, and resize only when the window has stopped changing |
+| The size falls back to 200 by 120 when nobody watches, as seen in Phase 0 | Check in step 2, and set the size again before the first picture |
+| A terminal session tells us less than a chat | The overview shows state and reason only. For approvals in the overview, use a chat |
+| WebKit draws text differently from Chrome | Look at every step in the Mac app itself |
+
+## Done when
+
+Every check passes on Mac, the user has used terminals for real work, and the design doc records the results. Then stop. Phase 3 needs its own plan and the user's go-ahead.
