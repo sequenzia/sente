@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --color-*: initial;
+  --color-ground: light-dark(#f3f5f7, #0f1317);
+  --color-card: light-dark(#ffffff, #181d23);
+  --color-raised: light-dark(#e6eaee, #232a32);
+  --color-line: light-dark(#d8dee4, #2c343d);
+  --color-ink: light-dark(#12181f, #e9eef3);
+  --color-soft: light-dark(#53606c, #9ba7b3);
+  --color-waiting: light-dark(#a04a00, #ffb35c);
+  --color-waiting-ground: light-dark(#fff3e2, #2e2213);
+  --color-working: light-dark(#1c5cc0, #82b4ff);
+  --color-problem: light-dark(#b3261e, #ff9d92);
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --animate-pulse-ring: pulse-ring 1.6s ease-in-out infinite;
+
+  @keyframes pulse-ring {
+    50% {
+      box-shadow: 0 0 0 4px --alpha(var(--color-working) / 25%);
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    accent-color: var(--color-ink);
+    scrollbar-color: var(--color-soft) transparent;
+    scrollbar-width: thin;
+  }
+
+  body {
+    @apply bg-ground text-sm text-ink;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-working;
+  }
+
+  code {
+    @apply font-mono;
+  }
+}
+
+@layer components {
+  /* An agent's reply, which is Markdown. */
+  .reply {
+    @apply flex min-w-0 flex-col gap-2.5 wrap-anywhere;
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      @apply mt-2 font-semibold first:mt-0;
+    }
+
+    h1,
+    h2 {
+      @apply text-[17px];
+    }
+
+    ul,
+    ol {
+      @apply flex list-disc flex-col gap-1 pl-6;
+    }
+
+    ol {
+      @apply list-decimal;
+    }
+
+    li > :where(ul, ol, p + p, pre) {
+      @apply mt-1.5;
+    }
+
+    li:has(> input) {
+      @apply -ml-5 list-none;
+    }
+
+    a {
+      @apply text-working underline underline-offset-3;
+    }
+
+    code {
+      @apply rounded-[5px] bg-raised px-1.5 py-px text-[13px];
+    }
+
+    pre {
+      @apply overflow-x-auto rounded-lg border border-line bg-card px-3.5 py-2.5 leading-normal;
+    }
+
+    pre code {
+      @apply bg-transparent p-0;
+    }
+
+    blockquote {
+      @apply flex flex-col gap-2.5 border-line border-l-2 pl-3.5 text-soft;
+    }
+
+    hr {
+      @apply border-line;
+    }
+
+    table {
+      @apply text-sm;
+    }
+
+    th,
+    td {
+      @apply border border-line px-2.5 py-1.5 text-start align-top wrap-normal;
+    }
+
+    th {
+      @apply font-semibold;
+    }
+  }
+}
