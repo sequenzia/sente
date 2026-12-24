@@ -9,7 +9,7 @@ const view = (fields: Partial<SessionInfo>, isConnected = true, onChat?: () => v
     renderToStaticMarkup(
       <TerminalView
         session={session({ interface: "terminal", ...fields })}
-        terminals={{ openTerminal: () => ({ send() {}, close() {} }) }}
+        terminals={{ openTerminal: () => ({ send() {}, close() {} }), copy() {} }}
         isConnected={isConnected}
         request={() => new Promise(() => {})}
         onChat={onChat}

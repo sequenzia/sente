@@ -27,6 +27,9 @@ export const shell: Shell & Quitting & Terminals = {
   async quit() {
     await invoke("quit");
   },
+  copy(text) {
+    void invoke("copy", { text });
+  },
   openTerminal(session, screen, onUpdate) {
     lastTerminal += 1;
     const id = lastTerminal;

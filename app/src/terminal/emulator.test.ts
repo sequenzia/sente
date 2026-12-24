@@ -25,6 +25,7 @@ function open(terminal: Terminal) {
       tell = onUpdate;
       return { send: (input: TerminalInput) => sent.push(input), close() {} };
     },
+    copy() {},
   };
   connect(terminal, terminals, "a", SCREEN, (reason) => closed.push(reason));
   return { sent, closed, tell: (...updates: TerminalUpdate[]) => updates.forEach(tell) };

@@ -1,6 +1,6 @@
 # Phase 2: terminals
 
-Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. In Part B, steps 6 and 7 are done, and the user tried both on 2026-12-24.
+Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. In Part B, steps 6 to 8 are done, and the user tried them on 2026-12-24.
 
 ## Start here
 
@@ -150,6 +150,31 @@ Checked on 2026-12-24 with a stand-in for the agent, in Chrome and in the built 
 - **"Stop agents and quit" also closes idle terminals,** so the question says how many.
 - **The size of a terminal is measured before it is shown,** in an invisible one of the same size. An agent that hears of two sizes while it starts would draw its first screen twice.
 
+## Step 8 results
+
+Checked on 2026-12-24 in the built Mac app, with a stand-in for the agent and then with both real agents, without turns (Claude Code 2.1.358, Codex 0.180.0, herdr-core 0.1.23). The tests used a clipboard of their own.
+
+| Check | Result |
+|---|---|
+| Emoji widths, compared with herdr-core | All 3,951 emoji that Unicode recommends match. Before, 2,156 did not, mostly those with a skin tone. Of 122,716 single characters, 4 that nobody uses differ, and accents without a letter at the start of a line |
+| Shift+Enter, Option+Enter, Ctrl+J, and pasting several lines | A new line in both agents. Nothing was sent |
+| Pasted escape codes | Stay text. With xterm.js alone, they could end the paste and press Enter |
+| Select with the mouse | Claude copies at once. Codex waits for Ctrl+C or ⌘C. With Option, the window selects, and ⌘C copies |
+| A program copies (OSC 52) | Works for short and long texts. Programs cannot read the clipboard |
+| Links | ⌘ and a click opens each one once, and the agent does not hear of it. The real address shows under the pointer |
+| Switch between light and dark | Programs are told, and get the new colors if they ask |
+| 50 MB of output at once | 1 s. An approval in another session shows after 12 to 93 ms, and 8 to 15 ms without the output. Ctrl+C stops the output after 18 ms |
+| Output at the speed of an agent | 60 frames a second. 5 of 487 frames took longer than 25 ms |
+| Memory of the page | Levels off at about 370 MB after 800 MB of output. The daemon stays at 16 MB |
+| Can the checks fail? | We made 20 mistakes in the code for the unit tests, and 6 in the app. All were noticed |
+
+- **Both agents now use the whole screen and follow the mouse.** A plain click or drag is theirs. That is why links need ⌘, and why the window selects only with Option.
+- **⌘C reaches a program only if it asked for more keys than a plain terminal has.** Others, such as an editor that an agent opens, could take the key for commands.
+- **The page cannot copy by itself.** WebKit allows it only right after a click or a key press. Tauri delivers small pieces of output in a way that counts as one, and larger pieces in a way that does not, so it would have failed only sometimes. The Mac side of the app uses `pbcopy` instead.
+- **Until an agent has turned on its paste mode, line breaks are pasted as spaces.** It would take each one as Enter.
+- **Links whose address is not in the text** work until the terminal is left. herdr-core does not repeat them to a window that connects again. Addresses in the text always work.
+- **Some Indian scripts** can still be off by a cell where letters merge.
+
 ## What to build
 
 ```mermaid
@@ -227,9 +252,9 @@ A chat without any message has no conversation to resume, so the terminal starts
 ### In the app
 
 - One terminal is shown at a time. Leaving a session detaches it, and coming back repaints it.
-- Everything typed goes to the terminal, except ⌘ shortcuts. ⌘C copies the selection, and ⌘V pastes.
+- Everything typed goes to the terminal, except ⌘ shortcuts. ⌘C copies the selection, and ⌘V pastes. If nothing is selected in the window, ⌘C goes to the agent, which may have a selection of its own.
 - Option types special characters, as in the Mac's own Terminal.
-- Links open in the browser, and only `http` and `https`.
+- Links open in the browser with ⌘ and a click, and only `http` and `https`. A plain click goes to the agent.
 - A program may put text on the clipboard, but never read it.
 - Colors follow the light or dark appearance of the app.
 - xterm.js adds style elements, so the page's security policy allows inline styles. Scripts stay as strict as they were.
@@ -252,7 +277,7 @@ Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI t
 
 6. **The terminal view. Done,** see [Step 6 results](#step-6-results). Show, type, resize, leave and come back. **Stop and show the user,** because this is the part that has to feel right.
 7. **Everything around it. Done,** see [Step 7 results](#step-7-results). The choice in "New session", "Open in terminal" in the chat, the states in the overview, quitting, and a way to leave the terminal with the keyboard, because Tab goes to the agent.
-8. **Details.** Copy and paste, links, new-line keys, emoji widths, light and dark, and very fast output.
+8. **Details. Done,** see [Step 8 results](#step-8-results). Copy and paste, links, new-line keys, emoji widths, light and dark, and very fast output.
 9. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
 
 ## Checks

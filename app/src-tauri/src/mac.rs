@@ -1,9 +1,14 @@
 //! What Mac users expect: closing the window keeps the app in the Dock, quitting asks first if
 //! agents are at work, and a held key repeats as in other terminals.
 
+use std::process::Stdio;
+
+use anyhow::{Context, Result, ensure};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSUserDefaults, ns_string};
 use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Builder, Manager, Window, WindowEvent, Wry};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 
 use crate::QuitListener;
 
@@ -59,6 +64,28 @@ fn ask_to_quit(app: &AppHandle) {
     }
 }
 
+/// Puts a text on the clipboard. WebKit lets the page do that only right after a click or a key
+/// press, but a program in a terminal can take longer.
+#[tauri::command]
+pub async fn copy(text: String) -> Result<(), String> {
+    let copied = pass_to("/usr/bin/pbcopy", &text).await;
+    copied.map_err(|error| format!("could not copy: {error:#}"))
+}
+
+async fn pass_to(program: &str, text: &str) -> Result<()> {
+    let mut child = Command::new(program)
+        // Apps have no language settings, and pbcopy expects an old encoding then.
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().context("it takes no text")?;
+    input.write_all(text.as_bytes()).await?;
+    drop(input);
+    let status = child.wait().await?;
+    ensure!(status.success(), "{status}");
+    Ok(())
+}
+
 /// Hides the app and not only its window, so that switching to the app brings it back. The page
 /// keeps everything, such as messages that were not sent yet.
 fn hide_instead_of_closing(window: &Window, event: &WindowEvent) {
@@ -83,5 +110,13 @@ mod tests {
         let registered = defaults.volatileDomainForName(unsafe { NSRegistrationDomain });
         let value = registered.objectForKey(press_and_hold()).unwrap();
         assert!(!value.downcast::<NSNumber>().unwrap().boolValue());
+    }
+
+    #[tokio::test]
+    async fn copying_uses_the_right_encoding_and_tells_if_it_failed() {
+        let shell = |script| pass_to("/bin/sh", script);
+        shell("test \"$LC_CTYPE\" = UTF-8").await.unwrap();
+        let failed = shell("exit 3").await.unwrap_err();
+        assert!(failed.to_string().contains('3'), "{failed}");
     }
 }

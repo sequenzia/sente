@@ -1,6 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import type { Screen } from "../daemon/api";
 import type { TerminalLink, Terminals } from "./link";
+import { openLinks } from "./links";
 import { setWidths } from "./widths";
 
 /** Both agents take this as a new line, and a plain Enter sends the message. */
@@ -15,10 +16,11 @@ export function createTerminal(): Terminal {
     scrollback: 10_000,
     // Programs choose colors for a light or a dark terminal, and not always for the right one.
     minimumContrastRatio: 4.5,
-    // The window opens the link in the browser, and stays where it is.
-    linkHandler: { activate: (_, address) => window.location.assign(address) },
+    // Agents follow the mouse themselves. With Option, the user selects text in the window instead.
+    macOptionClickForcesSelection: true,
   });
   setWidths(terminal);
+  openLinks(terminal);
   terminal.attachCustomKeyEventHandler((event) => {
     const isNewLine = event.key === "Enter" && event.shiftKey && !event.isComposing;
     if (isNewLine) {

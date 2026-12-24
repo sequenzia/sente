@@ -162,6 +162,8 @@ fn main() {
             listen_for_quit,
             show_window,
             quit,
+            #[cfg(target_os = "macos")]
+            mac::copy,
             terminal::open_terminal,
             terminal::send_to_terminal,
             terminal::close_terminal

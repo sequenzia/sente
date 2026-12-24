@@ -33,4 +33,6 @@ export interface Terminals {
     screen: Screen,
     onUpdate: (update: TerminalUpdate) => void,
   ): TerminalLink;
+  /** Puts a text on the clipboard, also without a click or a key press before. */
+  copy(text: string): void;
 }
