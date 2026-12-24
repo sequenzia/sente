@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phases 0 and 1 are done.** This file is the design reference. See the [Phase 0 results](#phase-0-results) and the [Phase 1 results](#phase-1-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Phase 2 is in progress, following [phase-2-terminals.md](phase-2-terminals.md).
+**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 has no plan yet.
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 
@@ -40,10 +40,10 @@ Sente is a custom control plane for managing and orchestrating several coding ag
 | Agents work autonomously within limits and ask only when necessary | Decided 2026-12-22 |
 | React with TypeScript for the UI | Decided 2026-12-22 |
 | Rust for the backend | Strong preference |
-| Tauri for the desktop shell | Leaning; used in Phase 1, and passed the checks of both phases on Mac. Electron is the fallback |
+| Tauri for the desktop shell | Leaning; used in Phases 1 and 2, and passed the checks of every phase on Mac. Electron is the fallback |
 | Separate daemon that owns the agents | Suggested; built in Phase 1 |
 | `claude-codes` behind our own adapter | Suggested; worked in Phases 0 and 1 |
-| herdr-core for terminals | Suggested; passed the Phase 0 checks on Mac |
+| herdr-core for terminals | Decided 2026-12-23, as the copy that the user has installed; built in Phase 2, and passed its checks on Mac |
 | Overview of all sessions as the home screen | Decided 2026-12-22 |
 | Worktrees in Phase 1 | Decided 2026-12-22 |
 | Orchestration as a client of the daemon, not part of it | Decided 2026-12-22 |
@@ -100,7 +100,7 @@ Terminals need a separate interface because they produce bytes, not events.
 
 Store at least: our session ID, host ID, provider, mode, repository, working folder, worktree and branch (if any), native session ID, agent version, state, login type (subscription or API key).
 
-States: working, needs you (approval or question), idle, usage limit reached, interrupted, failed, moved to terminal.
+States: starting, working, needs you (approval or question), idle, usage limit reached, interrupted, failed. Whether a session is a chat or a terminal is stored next to its state.
 
 ### Overview screen
 
@@ -257,31 +257,31 @@ Messages (one JSON object per line):
 
 ## Terminal mode
 
-**First choice to try: [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`)**
-- Apache-2.0, written in Rust, v0.1.23, API marked as preview. Pin a version.
+**Built with [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`)**, see the [Phase 2 results](#phase-2-results).
+- Apache-2.0, written in Rust, v0.1.23, API marked as preview. Sente uses the installed copy and checks its version and features. Include a fixed copy before anyone else uses Sente.
 - Keeps terminals alive after the app closes, and has a JSON-RPC API over a Unix socket or Windows named pipe.
 - Supports remote machines over SSH.
 - Prebuilt for Mac and Linux (x86_64 and ARM) and Windows (x86_64 only).
 
 **Fallback:** `portable-pty`. Terminals then live only as long as our daemon.
 
-**Agent status:** Claude Code and Codex both report status through OSC 7501, a terminal status protocol. According to Orca's notes, Claude Code only sends it after the terminal answers a probe, and Codex reports state only, with no reason for being blocked. Hooks are the richer option, for later.
+**Agent status:** Claude Code and Codex both report status through OSC 7501, a terminal status protocol. herdr-core reads it for Sente. Claude Code gives its reason in words, and Codex only the kind, such as permission. Hooks are the richer option, for later.
 
 ## Opening a chat in the terminal
 
 This is one-way: a chat can move to the terminal, but not back.
 
-1. Interrupt any running turn and stop the chat process. Only one process should write to a session at a time.
+1. If a turn or a command is still running, name it and ask first. Then stop the chat process, because only one process may write to a session at a time.
 2. Run `claude --resume <id>` or `codex resume <id>` in a terminal, in the same folder.
 3. Make the chat read-only and show that it continued in the terminal.
 
 Because nothing returns to chat, Sente does not need to import terminal history. Its own event log is enough to show past chats.
 
-Warn before moving if the agent has background work running, such as a dev server. T3 Code's notes say it ends with the agent process.
+Background work, such as a dev server, ends with the chat process. That is why Sente asks.
 
 Sessions started in terminal mode still need their ID, so they can be resumed after a reboot:
 - Claude: choose it at launch with `--session-id <uuid>`.
-- Codex: no equivalent flag is known. Use a hook, or look up the newest thread for that folder.
+- Codex: there is no such option. Sente first stores an empty session through `codex app-server`, with its mode, model and effort, and opens that one with `codex resume <id>`.
 
 ## Antigravity (later)
 
@@ -438,9 +438,22 @@ What matters for later phases:
 - **Sente knows an agent's models only once that agent has run,** because neither agent lists them without starting.
 - The three points under [Needs a decision in Phase 1](#needs-a-decision-in-phase-1) are settled: Sente asks for trust itself and passes it to Codex for one session, the labels say when a permission is permanent, and the chat says when the user's own Claude rules allow everything.
 
+## Phase 2 results
+
+Checked on 2026-12-24 with Claude Code 2.1.358, Codex 0.180.0 and herdr-core 0.1.23. Both agents run in terminals, in the app and in the command line, and a chat can move to one. The [final checks](phase-2-terminals.md#step-9-results) list what was tested and how.
+
+What matters for later phases:
+
+- **Terminals outlive the daemon, and chats do not.** An agent in a terminal keeps working when the daemon or herdr-core's server ends. If the process that holds the terminals ends, the agents end too, but their conversations can be continued.
+- **One writer, many viewers.** The daemon keeps the only stream that types and sets the size. Every window watches, so any number of them can show one terminal.
+- **Both agents say why they need the user,** through herdr-core. Claude names the command or the question, and Codex only says that it asks for permission. The overview cannot answer for them, so use chats where approvals should be answered there.
+- **An agent that asks in plain text shows as idle,** because it has ended its turn. This matters for a lead agent that waits for its workers (Phase 4).
+- **Terminals are bytes.** Sente stores no history for them. What a worker did in a terminal is not in the event log.
+- **`hc update` changes herdr-core under Sente.** Run `sente probe terminals` after it.
+
 ## Open questions
 
-1. Is herdr-core stable enough to depend on? It passed every Phase 0 check on Mac in version 0.1.23, but that was one evening of use. Its API is still a preview, so keep the version pinned.
+1. Is herdr-core stable enough to depend on? It passed every check of Phases 0 and 2 on Mac in version 0.1.23, also after its server and its holder process were killed. That was a few days of use, and its API is still a preview. Only one module knows it, so `portable-pty` stays possible.
 2. How will new Claude Code and Codex versions be tested and adopted?
 3. **Answered.** When Claude's auto mode blocks an action in chat mode, does the request reach Sente? A single block is only reported to us (`system/permission_denied`). After 3 in a row, each further action arrives as a normal approval request. The limit of 20 in total was not tested.
 4. Will unattended runs need an API key instead of a subscription? Settle this before Phase 4.

@@ -1,6 +1,6 @@
 # Phase 2: terminals
 
-Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. In Part B, steps 6 to 8 are done, and the user tried them on 2026-12-24.
+Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). **Done on 2026-12-24:** all nine steps are built, all [final checks](#step-9-results) pass, and the user has tried every part.
 
 ## Start here
 
@@ -175,6 +175,33 @@ Checked on 2026-12-24 in the built Mac app, with a stand-in for the agent and th
 - **Links whose address is not in the text** work until the terminal is left. herdr-core does not repeat them to a window that connects again. Addresses in the text always work.
 - **Some Indian scripts** can still be off by a cell where letters merge.
 
+## Step 9 results
+
+The final checks ran on 2026-12-24 on an Apple M4 Pro with both real agents and short turns (`haiku`, `gpt-6-luna`, Claude Code 2.1.358, Codex 0.180.0, herdr-core 0.1.23). All 14 [checks](#checks) pass. No code had to change.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Start with the chosen settings | Folder, model, effort, ID and all three modes are right in both agents |
+| 2 | Move a chat | Takes 0.7 s for Claude and 1.3 s for Codex. Both add 1 to a number from the chat. In 57 and 133 looks at the running processes during the move, the two never overlapped |
+| 3 | Move during a turn, or with a command left running | Refused with the reason, and with the name of the command. The turn goes on |
+| 4 | States in the overview | Working shows 0.01 s after Enter. Idle and needs you show at most 0.13 s after the agent's screen does |
+| 5 | Quit the app during a turn and open it again | Every cell, the cursor and the modes are the same as in a window that stayed, for both agents |
+| 6 | Kill the daemon, then herdr-core's server, then the process that holds the terminals | The agent survives the first two, and typing works again. After the third, the session shows as interrupted, and the agent remembers the conversation when it is started again |
+| 7 | 50 MB of output | Done in [step 8](#step-8-results), with a stand-in for the agent |
+| 8 | Keys, copying and pasting | New-line keys, copying and pasting in step 8. Esc stops a turn within 0.1 s. Ctrl+C, the arrows and accents work in both |
+| 9 | Emoji, colors, frames and resizing | Emoji, colors and 60 frames a second in step 8. Both agents draw themselves again at 64, 110 and 150 columns, and fit |
+| 10 | Codex's settings, Claude's trust question | `~/.codex/config.toml` is unchanged. The overview says "trust this folder" |
+| 11 | The user's own Herdr | Same processes, terminals and settings as before |
+| 12 | Variables and login | Neither the agents nor their commands get anything from Sente or from another Claude Code session. Both agents use the subscription |
+| 13 | Sessions from Phase 1 | Made with the last Phase 1 version and opened with this one: both keep their history, go on in the chat, and move to a terminal |
+| 14 | "Stop agents" | Nothing is left after 0.7 s |
+
+We made the checks fail on purpose: with a second process that names the session, another letter on the screen, a lost mouse mode, and planted variables in the daemon and in Codex itself. All were noticed.
+
+- **Commands that Codex runs can still see an API key,** if the user's shell sets one, because Codex loads the shell's own settings for them. Codex itself does not get the key.
+- **Claude stops using its question tool after it was refused twice,** and asks in plain text. The session then shows as idle, not as needing you.
+- **Not tested:** pasting a picture into an agent, restarting the Mac with terminals open, and any other Mac.
+
 ## What to build
 
 ```mermaid
@@ -278,7 +305,7 @@ Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI t
 6. **The terminal view. Done,** see [Step 6 results](#step-6-results). Show, type, resize, leave and come back. **Stop and show the user,** because this is the part that has to feel right.
 7. **Everything around it. Done,** see [Step 7 results](#step-7-results). The choice in "New session", "Open in terminal" in the chat, the states in the overview, quitting, and a way to leave the terminal with the keyboard, because Tab goes to the agent.
 8. **Details. Done,** see [Step 8 results](#step-8-results). Copy and paste, links, new-line keys, emoji widths, light and dark, and very fast output.
-9. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
+9. **Final checks and write-up. Done,** see [Step 9 results](#step-9-results). Run the checks below with real agents and record the results in the design doc.
 
 ## Checks
 
