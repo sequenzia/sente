@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use sente_core::adapter::{Agent, Mode, StartOptions};
-use sente_core::environment::Login;
+use sente_core::codex_history::delete_sessions_in;
+use sente_core::environment::{Environment, Login};
 use sente_core::event::{
     ApprovalKind, EventKind, LoginKind, QuestionAnswer, Ready, ToolOutcome, TurnOutcome,
 };
@@ -40,6 +41,8 @@ struct Probe {
     agent: Agent,
     model: String,
     record: Option<PathBuf>,
+    /// Where the checks let the agent work. No other session was ever there.
+    folders: Mutex<Vec<PathBuf>>,
 }
 
 pub async fn run(
@@ -59,6 +62,7 @@ pub async fn run(
         agent,
         model: model.unwrap_or_else(|| smallest.to_owned()),
         record,
+        folders: Mutex::default(),
     });
 
     let slots = Arc::new(Semaphore::new(CHECKS_AT_ONCE));
@@ -73,22 +77,23 @@ pub async fn run(
             });
         }
     }
-    let mut results = tokio::select! {
-        results = checks.join_all() => results,
+    let results = tokio::select! {
+        results = checks.join_all() => Some(results),
         // Dropping the checks stops their agents.
-        _ = tokio::signal::ctrl_c() => bail!("cancelled"),
+        _ = tokio::signal::ctrl_c() => None,
     };
+    let cleaned = probe.delete_sessions().await;
 
+    let mut results = results.context("cancelled")?;
     results.sort_by_key(|(number, _)| *number);
-    Ok(print(&CHECKS, results))
+    let code = print(&CHECKS, results);
+    cleaned?;
+    Ok(code)
 }
 
 /// Checks the installed herdr-core.
 pub async fn terminals(only: &[usize]) -> Result<ExitCode> {
-    let results = tokio::select! {
-        results = probe_terminals::run(only) => results?,
-        _ = tokio::signal::ctrl_c() => bail!("cancelled"),
-    };
+    let results = probe_terminals::run(only).await?;
     Ok(print(&probe_terminals::CHECKS, results))
 }
 
@@ -110,6 +115,8 @@ fn print(titles: &[&str], results: Vec<(usize, Result<String>)>) -> ExitCode {
 impl Probe {
     async fn check(&self, number: usize) -> Result<String> {
         let workspace = Workspace::new()?;
+        let folders = [workspace.repo(), workspace.worktree()];
+        self.folders.lock().unwrap().extend(folders);
         match number {
             1 => self.start(&workspace).await,
             2 => self.stream(&workspace).await,
@@ -153,6 +160,16 @@ impl Probe {
             None => None,
         };
         Session::start(self.agent, options, recorder).await
+    }
+
+    /// Keeps the checks out of the user's list of Codex sessions.
+    async fn delete_sessions(&self) -> Result<()> {
+        if self.agent == Agent::Codex {
+            let folders = std::mem::take(&mut *self.folders.lock().unwrap());
+            let deleted = delete_sessions_in(&folders, &Environment::inherited()).await?;
+            println!("Deleted {deleted} test sessions from Codex's history.");
+        }
+        Ok(())
     }
 
     async fn start(&self, workspace: &Workspace) -> Result<String> {

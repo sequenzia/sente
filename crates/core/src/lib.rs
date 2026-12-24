@@ -4,6 +4,7 @@ pub mod adapter;
 pub mod api;
 mod claude;
 mod codex;
+pub mod codex_history;
 pub mod environment;
 pub mod event;
 pub mod frames;

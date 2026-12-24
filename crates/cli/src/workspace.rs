@@ -43,9 +43,14 @@ impl Workspace {
         self.root.join("repo")
     }
 
+    /// Where [`Workspace::add_worktree`] puts its worktree.
+    pub fn worktree(&self) -> PathBuf {
+        self.root.join("worktree")
+    }
+
     /// Adds a linked worktree on a new branch.
     pub fn add_worktree(&self) -> Result<PathBuf> {
-        let worktree = self.root.join("worktree");
+        let worktree = self.worktree();
         let path = worktree.to_string_lossy();
         git(
             &self.repo(),

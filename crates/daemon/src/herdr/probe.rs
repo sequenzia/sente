@@ -1,10 +1,11 @@
 //! Checks if the installed herdr-core still does what Sente relies on. Runs no turns.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use sente_core::adapter::{Agent, Mode, StartOptions};
+use sente_core::codex_history::delete_sessions;
 use sente_core::environment::{Environment, Login};
 use sente_core::session::prepare_terminal;
 use tokio::sync::mpsc;
@@ -42,19 +43,30 @@ const ECHO: &str = "trap 'echo size $(stty size)' WINCH; echo size $(stty size);
 pub async fn run(only: &[usize]) -> Result<Vec<(usize, Result<String>)>> {
     let environment = shell::environment(Settings::default().shell_limit).await?;
     let mut checks = JoinSet::new();
+    let codex_sessions = CodexSessions::default();
     for number in 1..=CHECKS.len() {
         if only.is_empty() || only.contains(&number) {
-            let environment = environment.clone();
-            checks.spawn(async move { (number, check(number, environment).await) });
+            let bench = Bench::new(environment.clone(), Arc::clone(&codex_sessions))?;
+            checks.spawn(async move { (number, check(number, bench).await) });
         }
     }
-    let mut results = checks.join_all().await;
+    let results = tokio::select! {
+        results = checks.join_all() => Some(results),
+        // Dropping the checks stops what they have started.
+        _ = tokio::signal::ctrl_c() => None,
+    };
+    let created = std::mem::take(&mut *codex_sessions.lock().unwrap());
+    let deleted = delete_sessions(&created, &environment).await;
+    let mut results = results.context("cancelled")?;
+    if let Err(error) = deleted {
+        let error = error.context("could not delete the test sessions from Codex's history");
+        results.push((8, Err(error)));
+    }
     results.sort_by_key(|(number, _)| *number);
     Ok(results)
 }
 
-async fn check(number: usize, environment: Environment) -> Result<String> {
-    let mut bench = Bench::new(environment)?;
+async fn check(number: usize, mut bench: Bench) -> Result<String> {
     let result = match number {
         1 => bench.start().await,
         2 => bench.two_windows().await,
@@ -73,6 +85,9 @@ async fn check(number: usize, environment: Environment) -> Result<String> {
     result
 }
 
+/// Codex's own IDs of the sessions that the checks have created.
+type CodexSessions = Arc<Mutex<Vec<String>>>;
+
 /// A herdr-core of its own, with its files in a folder that is deleted at the end.
 struct Bench {
     folder: PathBuf,
@@ -81,6 +96,7 @@ struct Bench {
     terminals: Arc<Terminals>,
     updates: mpsc::UnboundedReceiver<Update>,
     sessions: Vec<String>,
+    codex_sessions: CodexSessions,
 }
 
 impl Drop for Bench {
@@ -100,7 +116,7 @@ impl Drop for Bench {
 }
 
 impl Bench {
-    fn new(environment: Environment) -> Result<Self> {
+    fn new(environment: Environment, codex_sessions: CodexSessions) -> Result<Self> {
         // Short, because the path of a socket has a length limit.
         let name = &Uuid::new_v4().simple().to_string()[..12];
         let folder = std::env::temp_dir().canonicalize()?.join(name);
@@ -114,6 +130,7 @@ impl Bench {
             environment,
             updates,
             sessions: Vec::new(),
+            codex_sessions,
         })
     }
 
@@ -347,6 +364,10 @@ impl Bench {
                 extra_args: Vec::new(),
             };
             let prepared = prepare_terminal(agent, options, &self.environment).await?;
+            if agent == Agent::Codex {
+                let mut created = self.codex_sessions.lock().unwrap();
+                created.push(prepared.native_id.clone());
+            }
             let running = self.run(name, prepared.program, prepared.args).await?;
             let status = match running.status {
                 Some(status) => status,
