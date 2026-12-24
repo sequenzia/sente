@@ -9,20 +9,20 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use sente_core::adapter::StartOptions;
 use sente_core::api::{
-    AgentModels, AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, Interface, OpenRequest,
-    Reply, Screen, Sender, SessionEvent, SessionState, StopReason,
+    AgentModels, AgentUsage, ApiError, DaemonMessage, Entry, ErrorCode, Interface, NewPullRequest,
+    OpenRequest, Reply, Screen, Sender, SessionEvent, SessionState, StopReason,
 };
 use sente_core::environment::Login;
 use sente_core::event::{Event, EventKind, PlanUsage, QuestionAnswer, ToolOutcome, TurnOutcome};
 use sente_core::process::{StopTimeouts, stop_leftovers};
 use sente_core::session::Session as Agent;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::{Instant, interval, timeout_at};
 
 use self::terminal::Terminal;
 use crate::folders::Git;
 use crate::herdr::Update;
-use crate::hub::{Hub, is_busy};
+use crate::hub::{Hub, check_worktree, is_busy};
 use crate::now;
 use crate::server::{Answer, Client};
 use crate::storage::Record;
@@ -78,6 +78,20 @@ pub enum Action {
     StartTerminal {
         screen: Screen,
     },
+    Publish(Step),
+}
+
+/// One step from changed files to a pull request.
+pub enum Step {
+    Commit(Commit),
+    Push,
+    OpenPullRequest(NewPullRequest),
+}
+
+pub struct Commit {
+    pub snapshot: String,
+    pub message: String,
+    pub paths: Vec<String>,
 }
 
 impl Action {
@@ -126,6 +140,10 @@ pub struct SessionTask {
     clients: Vec<Client>,
     usage: Option<PlanUsage>,
     idle_since: Instant,
+    /// Held during each [`Step`], so that asking twice does it once.
+    publishing: Arc<Mutex<()>>,
+    /// Held during a commit, so that no turn changes the files.
+    committing: Arc<Mutex<()>>,
 }
 
 impl SessionTask {
@@ -145,6 +163,8 @@ impl SessionTask {
             clients: Vec::new(),
             usage: None,
             idle_since: Instant::now(),
+            publishing: Arc::default(),
+            committing: Arc::default(),
         }
     }
 
@@ -266,6 +286,10 @@ impl SessionTask {
                 self.open(after, client, answer);
                 return;
             }
+            Action::Publish(step) => {
+                self.start_publishing(step, answer);
+                return;
+            }
             Action::Close => {
                 self.clients.retain(|open| open.id() != client.id());
                 Ok(())
@@ -305,14 +329,48 @@ impl SessionTask {
         self.clients.push(client);
     }
 
+    /// Hooks and servers can take a while, so this does not wait for the result.
+    fn start_publishing(&self, step: Step, answer: Answer) {
+        let is_commit = matches!(step, Step::Commit(_));
+        if is_commit && (self.is_starting_turn() || is_busy(&self.record.info)) {
+            let message = "The agent is still working. Commit its changes when it is done.";
+            return answer.send(Err(ApiError::new(ErrorCode::TurnRunning, message)));
+        }
+        let Ok(publishing) = Arc::clone(&self.publishing).try_lock_owned() else {
+            let message = "The previous step for this session is not finished yet.";
+            return answer.send(Err(ApiError::new(ErrorCode::Failed, message)));
+        };
+        let committing = is_commit.then(|| Arc::clone(&self.committing).try_lock_owned());
+        let hub = Arc::clone(&self.hub);
+        let id = self.record.info.id.clone();
+        tokio::spawn(async move {
+            let result = hub.publish(&id, step).await;
+            drop((publishing, committing));
+            answer.send(result);
+        });
+    }
+
+    fn is_starting_turn(&self) -> bool {
+        self.turn_running || self.queued.is_some()
+    }
+
+    fn check_not_committing(&self) -> Result<(), ApiError> {
+        if self.committing.try_lock().is_ok() {
+            return Ok(());
+        }
+        let message = "Sente is committing this session's changes. Try again in a moment.";
+        Err(ApiError::new(ErrorCode::Failed, message))
+    }
+
     async fn prompt(&mut self, text: String, from: Sender) -> Result<(), ApiError> {
-        if self.turn_running || self.queued.is_some() {
+        if self.is_starting_turn() {
             return Err(ApiError::new(
                 ErrorCode::TurnRunning,
                 "The agent is still working on the previous prompt.",
             ));
         }
-        self.check_worktree()?;
+        self.check_not_committing()?;
+        check_worktree(&self.record.info)?;
         if self.agent.is_none()
             && let Err(error) = self.start().await
         {
@@ -331,17 +389,6 @@ impl SessionTask {
         }
         self.record.info.detail = None;
         self.log(Entry::Prompt { text, from }, None)?;
-        Ok(())
-    }
-
-    fn check_worktree(&self) -> Result<(), ApiError> {
-        let worktree = self.record.info.worktree.as_ref();
-        if worktree.is_some_and(|worktree| worktree.removed) {
-            return Err(ApiError::new(
-                ErrorCode::Failed,
-                "This session's worktree has been removed.",
-            ));
-        }
         Ok(())
     }
 
@@ -437,6 +484,7 @@ impl SessionTask {
                 "The agent is still working in this worktree.",
             ));
         }
+        self.check_not_committing()?;
         let worktree = self.record.info.worktree.as_ref();
         if worktree
             .context("this session has no worktree of its own")?

@@ -21,13 +21,15 @@ Read the relevant handoff before starting work. Topics marked "Decided" are sett
 cargo test                                      # all tests
 cargo test <name>                               # tests whose name contains <name>
 cargo clippy
-cargo check --target x86_64-pc-windows-msvc     # Windows portability; there is no CI yet
+cargo check --target x86_64-pc-windows-msvc     # Windows portability
 
 cargo run -- probe claude                       # nine checks against the real agent; also: probe codex
 cargo run -- probe codex --only 3,4 --record <folder>
 cargo run -- probe terminals                    # eight checks against the installed herdr-core, without turns
 cargo run -- chat claude --mode ask             # start a session through the daemon. In a terminal: --terminal
+cargo run -- run claude "<prompt>"              # one prompt, and the result as JSON. Continue a session: run <id> "<prompt>"
 cargo run -- ls                                 # also: open <id>, move <id>, stop <id>, remove-worktree <id>
+cargo run -- changes <id>                       # also: commit <id>, push <id>, pull-request <id>
 cargo run -- daemon stop                        # do this after changing the daemon, or the old one keeps running
 ```
 
@@ -43,7 +45,7 @@ cargo clippy -p sente-app                       # also: cargo test -p sente-app.
 
 `probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. Probes delete their own sessions from Codex's history when they end (`codex_history.rs`). After changing an adapter, run the probe for that agent. After changing `herdr.rs`, or after `hc update`, run `probe terminals`.
 
-Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents or the real `hc`. `test-helper/core.rs` stands in for herdr-core.
+Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents, the real `hc` or the real `gh`. `test-helper/core.rs` stands in for herdr-core. Remotes in tests are local folders. `.github/workflows/test.yml` runs all tests on a Mac and the compile check on Windows, for every pull request.
 
 `cargo test` also writes `app/src/daemon/api.ts` from the Rust types in `crates/core/src/api.rs`. Commit both together. Don't run `pnpm tsc` at the same time, because the file is incomplete for a moment.
 
@@ -65,6 +67,8 @@ Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessi
 In the daemon, one task per session (`session.rs`) owns the agent, its open approvals and the clients that show it, so requests never race. `hub.rs` holds what sessions share.
 
 `herdr.rs` is the only module that knows herdr-core. It keeps one stream of its own per terminal, which types and sets the size, and every window only watches. `session/terminal.rs` is the part of the session task for terminals. After `attach_terminal`, a client's connection carries the frames in `crates/core/src/frames.rs` instead of JSON lines.
+
+`changes.rs` reads what a session changed, without touching anything in the repository: it adds the files to a copy of Git's index and stores objects in the daemon's own folder. The result is a snapshot, which names the exact files that a client saw. `publishing.rs` commits, pushes and opens pull requests with the user's own `git` and `gh`. It takes a snapshot, and refuses if a chosen file changed since. Run programs that can run the user's hooks through `programs.rs`: a hook can leave something running that keeps the output open, and a killed Git leaves its lock behind.
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 

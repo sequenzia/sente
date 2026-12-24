@@ -14,6 +14,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{STOPPED, SessionTask};
 use crate::herdr::{Change, End, NewTerminal, Running, Status, Update};
+use crate::hub::check_worktree;
 use crate::now;
 
 /// An agent that has not said anything after this time probably never will.
@@ -136,7 +137,7 @@ impl SessionTask {
                 "This session is already in a terminal.",
             ));
         }
-        self.check_worktree()?;
+        check_worktree(&self.record.info)?;
         if let Some(work) = self.work()
             && !stop_work
         {
@@ -177,7 +178,7 @@ impl SessionTask {
         if self.terminal.is_some() {
             return Ok(());
         }
-        self.check_worktree()?;
+        check_worktree(&self.record.info)?;
         if let Err(error) = self.start_terminal(screen, from).await {
             self.fail(&error).await;
             return Err(error.into());

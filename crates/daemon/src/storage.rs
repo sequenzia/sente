@@ -53,6 +53,9 @@ pub struct Record {
     pub info: SessionInfo,
     /// The top folder of the working tree. Two sessions with the same one affect each other's files.
     pub root: PathBuf,
+    /// The commit that the session started from, or an empty tree if there was none yet. Unknown
+    /// for sessions from before this was stored, and outside Git.
+    pub start: Option<String>,
     /// The agent's own ID of the conversation, once there is something to resume.
     pub native_id: Option<String>,
     /// The ID that the agent's terminal was started with. There may be nothing to resume yet.
@@ -289,6 +292,7 @@ pub mod tests {
                 changed_at: 1,
             },
             root: "/repo".into(),
+            start: None,
             native_id: None,
             planned_id: None,
             agent_version: None,

@@ -15,7 +15,7 @@ use crate::adapter::{Agent, Mode};
 use crate::event::{Approval, Capabilities, EventKind, Model, PlanUsage, Question, QuestionAnswer};
 
 /// Raised when an older client or daemon could misunderstand a message.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The only host until agents can run on other machines.
 pub const LOCAL_HOST: &str = "local";
@@ -81,6 +81,42 @@ pub enum Request {
     RemoveWorktree {
         session: String,
         discard_changes: bool,
+    },
+    /// Everything the session changed since it started. Answered with [`Reply::Changes`].
+    ListChanges {
+        session: String,
+    },
+    /// What changed in one file. Answered with [`Reply::Change`].
+    ShowChange {
+        session: String,
+        /// From [`Changes::snapshot`].
+        snapshot: String,
+        since: Since,
+        path: String,
+    },
+    /// Commits some of the uncommitted files as they were in the snapshot, with the user's own
+    /// hooks and signature. Refused while the agent is working. Answered with [`Reply::Changes`].
+    Commit {
+        session: String,
+        snapshot: String,
+        message: String,
+        /// From [`Changes::uncommitted`].
+        paths: Vec<String>,
+    },
+    /// Where the session's branch goes. This asks the server, so it can take a moment. Answered
+    /// with [`Reply::Remote`].
+    InspectRemote {
+        session: String,
+    },
+    /// Pushes the session's branch to the same name, and never to the default branch. Answered with
+    /// [`Reply::Remote`].
+    Push {
+        session: String,
+    },
+    /// Answered with [`Reply::PullRequest`].
+    OpenPullRequest {
+        session: String,
+        new: NewPullRequest,
     },
     /// Continues a chat in the agent's own terminal, which cannot be undone. Without `stop_work`,
     /// this is refused while a turn or a command is running, because both would end.
@@ -249,6 +285,10 @@ pub enum Reply {
     Folders(FolderList),
     Folder(FolderInfo),
     Session(Box<SessionInfo>),
+    Changes(Changes),
+    Change(Change),
+    Remote(Remote),
+    PullRequest(PullRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -318,6 +358,10 @@ pub enum ErrorCode {
     AlreadyResolved,
     TurnRunning,
     UncommittedChanges,
+    /// The session does not work in a Git repository.
+    NoRepository,
+    /// The files are no longer as the client saw them. It has to list the changes again.
+    ChangedSince,
     /// The program of this terminal has ended.
     TerminalEnded,
     WrongVersion,
@@ -428,6 +472,156 @@ pub struct Worktree {
     pub name: String,
     pub branch: String,
     pub removed: bool,
+}
+
+/// What a session changed, as it was at one moment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Changes {
+    /// Names exactly this state of the files. Older ones are forgotten after a while.
+    pub snapshot: String,
+    /// Missing if no branch is checked out.
+    pub branch: Option<String>,
+    /// The session works in a folder of the user, so others may have made some of the changes.
+    pub shared: bool,
+    /// Made since the session started, newest first. Only the last ones, if there are many.
+    pub commits: Vec<Commit>,
+    /// Everything since the session started, committed or not.
+    pub since_start: Vec<ChangedFile>,
+    pub uncommitted: Vec<ChangedFile>,
+    /// What is missing above because Git could not read it, in its own words.
+    pub problems: Vec<String>,
+}
+
+/// What to compare the files with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum Since {
+    Start,
+    LastCommit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Commit {
+    pub id: String,
+    /// The first line of its message.
+    pub title: String,
+    /// Unix time in seconds.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct ChangedFile {
+    /// From the top folder of the working tree.
+    pub path: String,
+    pub kind: ChangeKind,
+    /// Missing for files that are not text.
+    pub lines: Option<ChangedLines>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum ChangeKind {
+    Added,
+    Changed,
+    Deleted,
+    /// Its content can have changed too.
+    Renamed {
+        from: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct ChangedLines {
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// Where a session's branch goes when it is pushed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct Remote {
+    /// Without a login.
+    pub address: String,
+    pub branch: String,
+    /// As the server says now. Missing if it does not say.
+    pub default_branch: Option<String>,
+    pub unpushed: Unpushed,
+    /// Why this branch cannot be pushed, if so.
+    pub refusal: Option<String>,
+    pub pull_requests: PullRequests,
+}
+
+/// What the server does not have yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum Unpushed {
+    Nothing,
+    NewBranch {
+        commits: u32,
+    },
+    Commits {
+        commits: u32,
+    },
+    /// The server has commits of this branch that are missing here.
+    Diverged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum PullRequests {
+    Available {
+        /// The owner and the name.
+        repository: String,
+        /// The one that this branch already has.
+        open: Option<PullRequest>,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "api.ts")]
+pub struct NewPullRequest {
+    pub title: String,
+    pub body: String,
+    pub draft: bool,
+    /// Where the user saw that it goes. It is refused if that is no longer the case.
+    pub repository: String,
+    pub into: String,
+}
+
+/// What changed in one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[ts(export, export_to = "api.ts")]
+pub enum Change {
+    /// In Git's own format, from the first `@@` on. Empty if the content is the same.
+    Text { patch: String },
+    /// With the size in bytes before and after.
+    Binary {
+        before: Option<u64>,
+        after: Option<u64>,
+    },
+    /// More than a client can show.
+    TooLarge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

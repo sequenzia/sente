@@ -40,6 +40,54 @@ export type Capabilities = {
  */
 streams_tool_output: boolean, };
 
+/**
+ * What changed in one file.
+ */
+export type Change = { "type": "text", "data": { patch: string, } } | { "type": "binary", "data": { before: number | null, after: number | null, } } | { "type": "too_large" };
+
+export type ChangeKind = { "type": "added" } | { "type": "changed" } | { "type": "deleted" } | { "type": "renamed", "data": { from: string, } };
+
+export type ChangedFile = { 
+/**
+ * From the top folder of the working tree.
+ */
+path: string, kind: ChangeKind, 
+/**
+ * Missing for files that are not text.
+ */
+lines: ChangedLines | null, };
+
+export type ChangedLines = { added: number, removed: number, };
+
+/**
+ * What a session changed, as it was at one moment.
+ */
+export type Changes = { 
+/**
+ * Names exactly this state of the files. Older ones are forgotten after a while.
+ */
+snapshot: string, 
+/**
+ * Missing if no branch is checked out.
+ */
+branch: string | null, 
+/**
+ * The session works in a folder of the user, so others may have made some of the changes.
+ */
+shared: boolean, 
+/**
+ * Made since the session started, newest first. Only the last ones, if there are many.
+ */
+commits: Array<Commit>, 
+/**
+ * Everything since the session started, committed or not.
+ */
+since_start: Array<ChangedFile>, uncommitted: Array<ChangedFile>, 
+/**
+ * What is missing above because Git could not read it, in its own words.
+ */
+problems: Array<string>, };
+
 export type Choice = { label: string, description: string, };
 
 export type ClientMessage = { 
@@ -53,11 +101,21 @@ id: number, request: Request, };
  */
 export type Colors = { foreground: string, background: string, };
 
+export type Commit = { id: string, 
+/**
+ * The first line of its message.
+ */
+title: string, 
+/**
+ * Unix time in seconds.
+ */
+at: number, };
+
 export type DaemonMessage = { "type": "reply", "data": { id: number, reply: Reply, } } | { "type": "refused", "data": { id: number, error: ApiError, } } | { "type": "session", "data": SessionInfo } | { "type": "plan_usage", "data": AgentUsage } | { "type": "models", "data": AgentModels } | { "type": "events", "data": { session: string, events: Array<SessionEvent>, } };
 
 export type Entry = { "type": "agent", "data": EventKind } | { "type": "prompt", "data": { text: string, from: Sender, } } | { "type": "option_chosen", "data": { request: string, label: string, from: Sender, } } | { "type": "questions_answered", "data": { request: string, answers: Array<QuestionAnswer>, from: Sender, } } | { "type": "interrupt_asked", "data": { from: Sender, } } | { "type": "terminal_started", "data": { from: Sender, } } | { "type": "agent_stopped", "data": StopReason };
 
-export type ErrorCode = "not_trusted" | "already_resolved" | "turn_running" | "uncommitted_changes" | "terminal_ended" | "wrong_version" | "failed";
+export type ErrorCode = "not_trusted" | "already_resolved" | "turn_running" | "uncommitted_changes" | "no_repository" | "changed_since" | "terminal_ended" | "wrong_version" | "failed";
 
 export type EventKind = { "type": "ready", "data": Ready } | { "type": "login", "data": LoginKind } | { "type": "turn_started" } | { "type": "turn_ended", "data": TurnOutcome } | { "type": "text_delta", "data": { item: string, text: string, } } | { "type": "text", "data": { item: string, text: string, } } | { "type": "tool_started", "data": { id: string, 
 /**
@@ -116,6 +174,12 @@ export type Model = {
  */
 id: string, name: string, description: string, };
 
+export type NewPullRequest = { title: string, body: string, draft: boolean, 
+/**
+ * Where the user saw that it goes. It is refused if that is no longer the case.
+ */
+repository: string, into: string, };
+
 export type NewSession = { agent: Agent, mode: Mode, model: string | null, effort: string | null, folder: Place, workspace: Workspace, 
 /**
  * Starts the agent in its own terminal, with this screen, instead of in a chat.
@@ -147,6 +211,18 @@ export type PlanUsage = {
  */
 exhausted: boolean, windows: Array<UsageWindow>, };
 
+export type PullRequest = { number: number, url: string, title: string, draft: boolean, };
+
+export type PullRequests = { "type": "available", "data": { 
+/**
+ * The owner and the name.
+ */
+repository: string, 
+/**
+ * The one that this branch already has.
+ */
+open: PullRequest | null, } } | { "type": "unavailable", "data": { reason: string, } };
+
 export type Question = { id: string, header: string, text: string, choices: Array<Choice>, multiple: boolean, 
 /**
  * Accepts an answer that is not one of the choices.
@@ -176,9 +252,34 @@ plan: string | null,
  */
 available_models: Array<Model>, };
 
-export type Reply = { "type": "done" } | { "type": "welcome", "data": Welcome } | { "type": "overview", "data": Overview } | { "type": "folders", "data": FolderList } | { "type": "folder", "data": FolderInfo } | { "type": "session", "data": SessionInfo };
+/**
+ * Where a session's branch goes when it is pushed.
+ */
+export type Remote = { 
+/**
+ * Without a login.
+ */
+address: string, branch: string, 
+/**
+ * As the server says now. Missing if it does not say.
+ */
+default_branch: string | null, unpushed: Unpushed, 
+/**
+ * Why this branch cannot be pushed, if so.
+ */
+refusal: string | null, pull_requests: PullRequests, };
 
-export type Request = { "type": "hello", "data": Hello } | { "type": "watch_sessions" } | { "type": "open_session", "data": { session: string, after: number, } } | { "type": "close_session", "data": { session: string, } } | { "type": "list_folders", "data": Place } | { "type": "inspect_folder", "data": Place } | { "type": "trust_folder", "data": Place } | { "type": "start_session", "data": NewSession } | { "type": "prompt", "data": { session: string, text: string, } } | { "type": "interrupt", "data": { session: string, } } | { "type": "choose_option", "data": { session: string, request: string, option: number, } } | { "type": "answer_questions", "data": { session: string, request: string, answers: Array<QuestionAnswer>, } } | { "type": "stop_agent", "data": { session: string, } } | { "type": "remove_worktree", "data": { session: string, discard_changes: boolean, } } | { "type": "move_to_terminal", "data": { session: string, screen: Screen, stop_work: boolean, } } | { "type": "start_terminal", "data": { session: string, screen: Screen, } } | { "type": "attach_terminal", "data": { session: string, screen: Screen, 
+export type Reply = { "type": "done" } | { "type": "welcome", "data": Welcome } | { "type": "overview", "data": Overview } | { "type": "folders", "data": FolderList } | { "type": "folder", "data": FolderInfo } | { "type": "session", "data": SessionInfo } | { "type": "changes", "data": Changes } | { "type": "change", "data": Change } | { "type": "remote", "data": Remote } | { "type": "pull_request", "data": PullRequest };
+
+export type Request = { "type": "hello", "data": Hello } | { "type": "watch_sessions" } | { "type": "open_session", "data": { session: string, after: number, } } | { "type": "close_session", "data": { session: string, } } | { "type": "list_folders", "data": Place } | { "type": "inspect_folder", "data": Place } | { "type": "trust_folder", "data": Place } | { "type": "start_session", "data": NewSession } | { "type": "prompt", "data": { session: string, text: string, } } | { "type": "interrupt", "data": { session: string, } } | { "type": "choose_option", "data": { session: string, request: string, option: number, } } | { "type": "answer_questions", "data": { session: string, request: string, answers: Array<QuestionAnswer>, } } | { "type": "stop_agent", "data": { session: string, } } | { "type": "remove_worktree", "data": { session: string, discard_changes: boolean, } } | { "type": "list_changes", "data": { session: string, } } | { "type": "show_change", "data": { session: string, 
+/**
+ * From [`Changes::snapshot`].
+ */
+snapshot: string, since: Since, path: string, } } | { "type": "commit", "data": { session: string, snapshot: string, message: string, 
+/**
+ * From [`Changes::uncommitted`].
+ */
+paths: Array<string>, } } | { "type": "inspect_remote", "data": { session: string, } } | { "type": "push", "data": { session: string, } } | { "type": "open_pull_request", "data": { session: string, new: NewPullRequest, } } | { "type": "move_to_terminal", "data": { session: string, screen: Screen, stop_work: boolean, } } | { "type": "start_terminal", "data": { session: string, screen: Screen, } } | { "type": "attach_terminal", "data": { session: string, screen: Screen, 
 /**
  * How many lines to send from above the picture.
  */
@@ -248,6 +349,11 @@ export type SessionState = { "type": "starting" } | { "type": "working" } | { "t
  */
 resets_at: number | null, } } | { "type": "interrupted" } | { "type": "failed", "data": { message: string, } };
 
+/**
+ * What to compare the files with.
+ */
+export type Since = "start" | "last_commit";
+
 export type StopReason = { "type": "idle" } | { "type": "asked" } | { "type": "moved" } | { "type": "daemon_lost" } | { "type": "terminal_lost" } | { "type": "exited", "data": { message: string, } };
 
 export type Subfolder = { name: string, folder: Place, 
@@ -261,6 +367,11 @@ export type TerminalSize = { columns: number, rows: number, };
 export type ToolOutcome = "succeeded" | "failed" | "denied" | "interrupted";
 
 export type TurnOutcome = { "type": "completed" } | { "type": "interrupted" } | { "type": "stopped_by_agent", "data": { reason: string, } } | { "type": "failed", "data": { message: string, } };
+
+/**
+ * What the server does not have yet.
+ */
+export type Unpushed = { "type": "nothing" } | { "type": "new_branch", "data": { commits: number, } } | { "type": "commits", "data": { commits: number, } } | { "type": "diverged" };
 
 export type UsageWindow = { 
 /**

@@ -21,7 +21,7 @@ use self::terminal::Attach;
 use crate::Settings;
 use crate::hub::Hub;
 use crate::location::Location;
-use crate::session::Action;
+use crate::session::{Action, Commit, Step};
 use crate::socket::{Listener, Stream};
 
 /// A client with more unread messages than this is disconnected. It can connect again and continue
@@ -297,6 +297,30 @@ fn handle(
             tokio::spawn(async move { answer.send(hub.start_session(new, from).await) });
             return;
         }
+        Request::ListChanges { session } => {
+            tokio::spawn(async move {
+                answer.send(hub.list_changes(&session).await.map(Reply::Changes));
+            });
+            return;
+        }
+        Request::ShowChange {
+            session,
+            snapshot,
+            since,
+            path,
+        } => {
+            tokio::spawn(async move {
+                let change = hub.show_change(&session, &snapshot, since, &path).await;
+                answer.send(change.map(Reply::Change));
+            });
+            return;
+        }
+        Request::InspectRemote { session } => {
+            tokio::spawn(async move {
+                answer.send(hub.inspect_remote(&session).await.map(Reply::Remote));
+            });
+            return;
+        }
         Request::AttachTerminal { .. } => {
             let message = "A terminal needs a connection of its own.";
             return answer.send(Err(ApiError::new(ErrorCode::Failed, message)));
@@ -320,6 +344,23 @@ fn handle(
             session,
             discard_changes,
         } => (session, Action::RemoveWorktree { discard_changes }),
+        Request::Commit {
+            session,
+            snapshot,
+            message,
+            paths,
+        } => {
+            let commit = Commit {
+                snapshot,
+                message,
+                paths,
+            };
+            (session, Action::Publish(Step::Commit(commit)))
+        }
+        Request::Push { session } => (session, Action::Publish(Step::Push)),
+        Request::OpenPullRequest { session, new } => {
+            (session, Action::Publish(Step::OpenPullRequest(new)))
+        }
         Request::MoveToTerminal {
             session,
             screen,

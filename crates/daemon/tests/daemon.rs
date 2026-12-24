@@ -1,6 +1,12 @@
 //! Runs the real daemon as its own process, with stand-in agents that play recorded sessions.
 #![cfg(target_os = "macos")]
 
+#[path = "daemon/changes.rs"]
+mod changes;
+#[path = "daemon/publishing.rs"]
+mod publishing;
+#[path = "daemon/runs.rs"]
+mod runs;
 #[path = "daemon/terminals.rs"]
 mod terminals;
 
@@ -233,9 +239,10 @@ impl Viewer {
     }
 
     async fn request(&mut self, request: Request) -> Result<Reply, ApiError> {
+        let name = format!("{request:?}");
         timeout(LIMIT, self.client.request(request))
             .await
-            .expect("no answer")
+            .unwrap_or_else(|_| panic!("no answer to {name}"))
             .unwrap()
     }
 

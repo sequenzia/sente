@@ -1,6 +1,8 @@
+mod changes;
 mod chat;
 mod keys;
 mod probe;
+mod run;
 mod sessions;
 mod terminal;
 mod turn;
@@ -10,17 +12,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use sente_core::adapter::{Agent, Mode};
 use sente_core::api::{
-    ActsFor, ErrorCode, Interface, NewSession, Place, Reply, Request, Sender, SessionState,
-    Workspace,
+    ActsFor, ErrorCode, Interface, NewSession, Place, Reply, Request, Sender, SessionInfo,
+    SessionState, Workspace,
 };
 use sente_daemon::Settings;
 use sente_daemon::client::Client;
 use sente_daemon::location::Location;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::changes::PullRequestOptions;
 use crate::terminal::Console;
 
 /// Drives coding agents from the command line.
@@ -49,25 +52,24 @@ enum Command {
     /// Start a session and talk to its agent.
     Chat {
         agent: AgentName,
-        #[arg(long, value_enum, default_value = "auto")]
-        mode: ModeName,
-        /// The folder the agent works in.
-        #[arg(long, default_value = ".")]
-        cwd: PathBuf,
-        #[arg(long)]
-        model: Option<String>,
-        #[arg(long)]
-        effort: Option<String>,
-        /// Work in a new worktree with this name. Without this or --here, that happens only if
-        /// another session is active in the folder.
-        #[arg(long)]
-        worktree: Option<String>,
-        /// Work in the folder itself, even if another session is active there.
-        #[arg(long, conflicts_with = "worktree")]
-        here: bool,
+        #[command(flatten)]
+        options: SessionOptions,
         /// Use the agent's own terminal instead of a chat.
         #[arg(long)]
         terminal: bool,
+    },
+    /// Send one prompt, wait for the agent, and print the result as JSON.
+    ///
+    /// The exit code is 0 if the agent finished, 1 if something failed, 3 if the agent needs an
+    /// answer, and 4 if the plan's usage limit is reached. Sente never answers by itself. Ending
+    /// this command does not stop the agent.
+    Run {
+        /// `claude` or `codex` for a new session, or the start of a session's ID to continue it.
+        target: String,
+        /// Use `-` to read it from stdin.
+        prompt: String,
+        #[command(flatten)]
+        options: SessionOptions,
     },
     /// List every session.
     Ls,
@@ -79,6 +81,40 @@ enum Command {
         /// Also when this ends a turn or a command that is still running.
         #[arg(long)]
         stop_work: bool,
+    },
+    /// List what a session changed.
+    Changes {
+        session: String,
+        /// Show the changes in this file instead.
+        file: Option<String>,
+    },
+    /// Commit a session's changed files, with your own Git settings and hooks.
+    Commit {
+        session: String,
+        /// The session's title if missing.
+        #[arg(long, short)]
+        message: Option<String>,
+        /// Do not commit this file. Can be used several times.
+        #[arg(long)]
+        leave_out: Vec<String>,
+    },
+    /// Push a session's branch, but never the default branch.
+    Push { session: String },
+    /// Show the pull request for a session's branch, and open it if you say yes. Needs `gh`.
+    #[command(visible_alias = "pr")]
+    PullRequest {
+        session: String,
+        /// The session's title if missing.
+        #[arg(long, short)]
+        title: Option<String>,
+        /// The titles of its commits if missing.
+        #[arg(long, short)]
+        body: Option<String>,
+        #[arg(long)]
+        draft: bool,
+        /// Open it without asking.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Stop a session's agent. The next prompt continues the conversation.
     Stop { session: String },
@@ -94,6 +130,47 @@ enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+}
+
+/// How a new session starts.
+#[derive(Args, Default, PartialEq)]
+struct SessionOptions {
+    /// [default: auto]
+    #[arg(long, value_enum)]
+    mode: Option<ModeName>,
+    /// The folder the agent works in. [default: this one]
+    #[arg(long)]
+    cwd: Option<PathBuf>,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    effort: Option<String>,
+    /// Work in a new worktree with this name. Without this or --here, that happens only if
+    /// another session is active in the folder.
+    #[arg(long)]
+    worktree: Option<String>,
+    /// Work in the folder itself, even if another session is active there.
+    #[arg(long, conflicts_with = "worktree")]
+    here: bool,
+}
+
+impl SessionOptions {
+    fn new_session(self, agent: AgentName) -> Result<NewSession> {
+        let folder = self.cwd.unwrap_or_else(|| ".".into()).canonicalize()?;
+        Ok(NewSession {
+            agent: agent.into(),
+            mode: self.mode.unwrap_or(ModeName::Auto).into(),
+            model: self.model,
+            effort: self.effort,
+            folder: Place::local(folder),
+            workspace: match self.worktree {
+                Some(name) => Workspace::NewWorktree { name: Some(name) },
+                None if self.here => Workspace::Folder,
+                None => Workspace::Automatic,
+            },
+            terminal: None,
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -130,7 +207,7 @@ impl From<AgentName> for Agent {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum ModeName {
     /// The agent's own reviewer decides about risky actions.
     Auto,
@@ -168,32 +245,70 @@ async fn main() -> Result<ExitCode> {
         }
         Command::Chat {
             agent,
-            mode,
-            cwd,
-            model,
-            effort,
-            worktree,
-            here,
+            options,
             terminal,
         } => {
-            let new = NewSession {
-                agent: agent.into(),
-                mode: mode.into(),
-                model,
-                effort,
-                folder: Place::local(cwd.canonicalize()?),
-                workspace: match worktree {
-                    Some(name) => Workspace::NewWorktree { name: Some(name) },
-                    None if here => Workspace::Folder,
-                    None => Workspace::Automatic,
-                },
-                terminal: None,
-            };
+            let new = options.new_session(agent)?;
             if terminal {
                 start_terminal(new).await?;
             } else {
                 chat::start(connect().await?, new).await?;
             }
+        }
+        Command::Run {
+            target,
+            prompt,
+            options,
+        } => {
+            let prompt = run::read_prompt(prompt).await?;
+            let mut client = connect().await?;
+            let session = match AgentName::from_str(&target, false) {
+                Ok(agent) => start_session(&mut client, options.new_session(agent)?).await?,
+                Err(_) if options == SessionOptions::default() => {
+                    sessions::find(&mut client, &target).await?
+                }
+                Err(_) => bail!("Only a new session has options. This one keeps its own."),
+            };
+            return run::run(client, &session, prompt).await;
+        }
+        Command::Changes { session, file } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?;
+            match file {
+                Some(file) => changes::show_file(&mut client, &session, file).await?,
+                None => changes::show(&mut client, &session).await?,
+            }
+        }
+        Command::Commit {
+            session,
+            message,
+            leave_out,
+        } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?;
+            changes::commit(&mut client, &session, message, &leave_out).await?;
+        }
+        Command::Push { session } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?;
+            changes::push(&mut client, &session).await?;
+        }
+        Command::PullRequest {
+            session,
+            title,
+            body,
+            draft,
+            yes,
+        } => {
+            let mut client = connect().await?;
+            let session = sessions::find(&mut client, &session).await?;
+            let options = PullRequestOptions {
+                title,
+                body,
+                draft,
+                yes,
+            };
+            changes::open_pull_request(&mut client, &session, options).await?;
         }
         Command::Ls => sessions::print(sessions::overview(&mut connect().await?).await?),
         Command::Open { session } => {
@@ -276,12 +391,22 @@ async fn start_terminal(mut new: NewSession) -> Result<()> {
     }
     let console = Console::open().await?;
     new.terminal = Some(console.screen()?);
-    let info = match client.request(Request::StartSession(new)).await? {
-        Ok(Reply::Session(info)) => info,
-        Ok(_) => bail!("unexpected answer from the daemon"),
-        Err(error) => bail!(error.message),
-    };
+    let info = start_session(&mut client, new).await?;
     terminal::show(client, connect().await?, &info.id, console).await
+}
+
+async fn start_session(client: &mut Client, new: NewSession) -> Result<SessionInfo> {
+    match client.request(Request::StartSession(new)).await? {
+        Ok(Reply::Session(info)) => Ok(*info),
+        Ok(_) => bail!("unexpected answer from the daemon"),
+        Err(error) if error.code == ErrorCode::NotTrusted => {
+            bail!(
+                "{} Start a session there with `sente chat` to do that.",
+                error.message
+            )
+        }
+        Err(error) => bail!(error.message),
+    }
 }
 
 async fn connect() -> Result<Client> {

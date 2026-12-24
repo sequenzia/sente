@@ -1,13 +1,17 @@
 //! Finds the project a folder belongs to, and creates and removes worktrees.
 
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
 use sente_core::adapter::Agent;
 use sente_core::api::{ApiError, ErrorCode, FolderList, Place, Subfolder, Worktree};
 use sente_core::environment::{Environment, Login};
 use tokio::process::Command;
+
+use crate::programs::{HOOK_LIMIT, finish};
 
 const BRANCH_PREFIX: &str = "sente/";
 
@@ -79,14 +83,27 @@ pub fn list(path: &Path) -> Result<FolderList> {
 }
 
 /// Runs Git with the user's own environment, which their hooks and filters may need.
+#[derive(Clone, Copy)]
 pub struct Git<'a>(pub &'a Environment);
 
 impl Git<'_> {
-    async fn run(&self, folder: &Path, args: &[&str]) -> Result<String> {
+    pub fn command(&self, folder: &Path, variables: &[(&str, OsString)]) -> Command {
         let mut command = Command::new("git");
-        command.args(args).current_dir(folder);
+        command
+            .current_dir(folder)
+            .envs(variables.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
         self.0.apply(&mut command, Login::AgentDefault);
-        let output = command.output().await.context("could not run git")?;
+        command
+    }
+
+    pub async fn run(&self, folder: &Path, args: &[&str]) -> Result<String> {
+        let mut command = self.command(folder, &[]);
+        command.args(args);
+        // Creating a worktree runs a hook too.
+        let output = finish(command, HOOK_LIMIT, &[]).await;
+        let output = output.with_context(|| format!("git {} failed", args[0]))?;
         ensure!(
             output.status.success(),
             "git {} failed: {}",
@@ -96,6 +113,21 @@ impl Git<'_> {
         Ok(String::from_utf8_lossy(&output.stdout)
             .trim_end()
             .to_owned())
+    }
+
+    /// The commit that `root` is on, or an empty tree before the first one.
+    pub async fn start(&self, root: &Path) -> Result<String> {
+        let head = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"];
+        match self.run(root, &head).await {
+            Ok(commit) => Ok(commit),
+            Err(_) => self.empty_tree(root).await,
+        }
+    }
+
+    /// Its ID depends on the kind of repository.
+    pub async fn empty_tree(&self, root: &Path) -> Result<String> {
+        self.run(root, &["hash-object", "-t", "tree", "--stdin"])
+            .await
     }
 
     pub async fn inspect(&self, path: &Path) -> Result<Folder> {

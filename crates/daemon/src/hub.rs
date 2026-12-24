@@ -7,19 +7,21 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use sente_core::api::{
-    AgentModels, AgentUsage, ApiError, DaemonMessage, ErrorCode, FolderInfo, FolderList, Interface,
-    LOCAL_HOST, NewSession, Overview, Place, Reply, Sender, SessionInfo, SessionState, Workspace,
+    AgentModels, AgentUsage, ApiError, Change, Changes, DaemonMessage, ErrorCode, FolderInfo,
+    FolderList, Interface, LOCAL_HOST, NewSession, Overview, Place, Remote, Reply, Sender,
+    SessionInfo, SessionState, Since, Workspace,
 };
 use sente_core::environment::Environment;
 use sente_core::session::capabilities;
 use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::changes::WorkingTree;
 use crate::folders::{self, Folder, Git};
 use crate::herdr::{Terminals, Update};
 use crate::location::Location;
 use crate::server::{Answer, Client};
-use crate::session::{Action, Message, Origin, SessionTask};
+use crate::session::{Action, Commit, Message, Origin, SessionTask, Step};
 use crate::storage::{Record, Storage};
 use crate::{Settings, now, shell};
 
@@ -28,6 +30,7 @@ pub struct Hub {
     pub settings: Settings,
     pub terminals: Arc<Terminals>,
     worktrees: PathBuf,
+    changes: PathBuf,
     environment: OnceCell<Environment>,
     state: Mutex<State>,
     /// Held while a session is created, so that two of them cannot pick the same folder or name.
@@ -67,12 +70,15 @@ struct State {
 struct Session {
     info: SessionInfo,
     root: PathBuf,
+    start: Option<String>,
     messages: mpsc::UnboundedSender<Message>,
 }
 
 impl Hub {
     /// Loads every session and starts cleaning up after a crash, if there was one.
     pub fn open(location: &Location, settings: Settings) -> Result<Arc<Self>> {
+        // Left over from the previous daemon.
+        std::fs::remove_dir_all(location.changes()).ok();
         let storage = Storage::open(&location.database())?;
         let records = storage.records()?;
         let usage = storage.usage()?;
@@ -83,6 +89,7 @@ impl Hub {
             settings,
             terminals: Terminals::new(location.terminals.clone(), updates),
             worktrees: location.worktrees.clone(),
+            changes: location.changes(),
             environment: OnceCell::new(),
             state: Mutex::new(State {
                 usage,
@@ -165,6 +172,7 @@ impl Hub {
         let session = Session {
             info: record.info.clone(),
             root: record.root.clone(),
+            start: record.start.clone(),
             messages,
         };
         let id = record.info.id.clone();
@@ -274,8 +282,7 @@ impl Hub {
     pub fn ask(&self, id: &str, action: Action, from: Sender, client: Client, answer: Answer) {
         let state = self.state.lock().unwrap();
         let Some(session) = state.sessions.get(id) else {
-            let error = ApiError::new(ErrorCode::Failed, "There is no session with this ID.");
-            return answer.send(Err(error));
+            return answer.send(Err(unknown_session()));
         };
         let request = Message::Request {
             action,
@@ -323,6 +330,53 @@ impl Hub {
         })
     }
 
+    pub async fn list_changes(&self, session: &str) -> Result<Changes, ApiError> {
+        self.working_tree(session).await?.list().await
+    }
+
+    pub async fn show_change(
+        &self,
+        session: &str,
+        snapshot: &str,
+        since: Since,
+        path: &str,
+    ) -> Result<Change, ApiError> {
+        let snapshot = snapshot.parse()?;
+        let work = self.working_tree(session).await?;
+        work.show(&snapshot, since, path).await
+    }
+
+    pub async fn inspect_remote(&self, session: &str) -> Result<Remote, ApiError> {
+        self.working_tree(session).await?.inspect_remote().await
+    }
+
+    pub async fn publish(&self, session: &str, step: Step) -> Result<Reply, ApiError> {
+        let work = self.working_tree(session).await?;
+        Ok(match step {
+            Step::Commit(Commit {
+                snapshot,
+                message,
+                paths,
+            }) => Reply::Changes(work.commit(&snapshot.parse()?, &message, &paths).await?),
+            Step::Push => Reply::Remote(work.push().await?),
+            Step::OpenPullRequest(new) => Reply::PullRequest(work.open_pull_request(&new).await?),
+        })
+    }
+
+    async fn working_tree(&self, session: &str) -> Result<WorkingTree<'_>, ApiError> {
+        let git = Git(self.environment().await?);
+        let state = self.state.lock().unwrap();
+        let session = state.sessions.get(session).ok_or_else(unknown_session)?;
+        check_worktree(&session.info)?;
+        Ok(WorkingTree {
+            git,
+            root: session.root.clone(),
+            start: session.start.clone(),
+            shared: session.info.worktree.is_none(),
+            folder: self.changes.join(&session.info.id),
+        })
+    }
+
     pub async fn start_session(
         self: &Arc<Self>,
         new: NewSession,
@@ -357,6 +411,11 @@ impl Hub {
             }
         };
 
+        let start = match folder.is_repository {
+            true => Some(Git(self.environment().await?).start(&folder.root).await?),
+            false => None,
+        };
+
         let created_at = now();
         let info = SessionInfo {
             id: Uuid::new_v4().to_string(),
@@ -385,6 +444,7 @@ impl Hub {
         let record = Record {
             info: info.clone(),
             root: folder.root,
+            start,
             native_id: None,
             planned_id: None,
             agent_version: None,
@@ -425,6 +485,22 @@ impl Hub {
             self.terminals.close().await;
         }
     }
+}
+
+fn unknown_session() -> ApiError {
+    ApiError::new(ErrorCode::Failed, "There is no session with this ID.")
+}
+
+pub fn check_worktree(info: &SessionInfo) -> Result<(), ApiError> {
+    if info
+        .worktree
+        .as_ref()
+        .is_some_and(|worktree| worktree.removed)
+    {
+        let message = "This session's worktree has been removed.";
+        return Err(ApiError::new(ErrorCode::Failed, message));
+    }
+    Ok(())
 }
 
 fn check_host(place: &Place) -> Result<(), ApiError> {

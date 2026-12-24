@@ -1,10 +1,13 @@
 //! The daemon. It owns every agent and session, and clients only talk to it.
 
+mod changes;
 pub mod client;
 mod folders;
 mod herdr;
 mod hub;
 pub mod location;
+mod programs;
+mod publishing;
 mod server;
 mod session;
 #[cfg(unix)]

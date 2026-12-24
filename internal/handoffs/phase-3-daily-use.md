@@ -88,6 +88,32 @@ Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI t
 9. **Notifications,** and the number of waiting sessions on the Dock icon.
 10. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
 
+## Results of Part A
+
+Built and checked on 2026-12-24 with Git 2.52, `gh` 2.83.2, and the installed Claude Code and Codex.
+
+**Step 1, open questions**
+
+| Question | Result |
+|---|---|
+| Does macOS allow notifications from an app without a certificate? | It accepts the app and shows its question, but not for an app in a temporary folder. A notification and a click on it are still to be tried |
+| Does the permission survive a rebuild? | Open |
+| How large a change can WebKit draw? | 20,000 lines at 60 frames a second, after 0.36 s. With `content-visibility: auto` also 60,000 lines, after 0.36 s |
+
+**Step 2, tests on GitHub:** written, and not run yet, because they need a pull request.
+
+**Steps 3 to 5** work with stand-ins and a local folder as the remote. A real Claude and a real Codex each went from a prompt to a pushed branch from the command line. `sente run` ended with 3 when a real Claude asked a question. A session from the Phase 1 version shows its changes, and they can be committed. Pull requests were tested only with a stand-in for `gh`, and the reading calls also against GitHub.
+
+35 deliberate mistakes were put into a copy of the code to see whether the tests notice. They found gaps in the tests, which are closed now. One mistake stays unnoticed: showing the password from a remote's address, because Git already hides it in its messages.
+
+What we learned:
+
+- A hook can start a program that goes on, such as a server. It keeps Git's output open, so waiting for the end of the output waits for that program. This also affected new worktrees since Phase 1. `programs.rs` waits for Git only.
+- A killed Git leaves its lock behind, and one that is asked to stop removes it. After a time limit, Sente asks.
+- `git commit --only` takes exact files and leaves what the agent has staged. New files must be known to Git first (`git add --intent-to-add`), and Sente takes that back if the commit fails.
+- Sente refuses to push a new branch without commits of its own.
+- One test failed once under heavy load, with no answer after 15 seconds, and did not fail again in more than 25 runs. The cause is unknown. A failure like that now names the request.
+
 ## Checks
 
 For each one, first show that the check can fail.

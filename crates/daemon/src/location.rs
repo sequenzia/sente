@@ -106,6 +106,11 @@ impl Location {
         self.data.join("daemon.lock")
     }
 
+    /// For what Git writes while the changes of a session are read. Nothing here has to last.
+    pub(crate) fn changes(&self) -> PathBuf {
+        self.data.join("changes")
+    }
+
     pub(crate) fn database(&self) -> PathBuf {
         self.data.join("sente.db")
     }

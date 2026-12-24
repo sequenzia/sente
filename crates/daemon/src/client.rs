@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use sente_core::api::{
-    ApiError, ClientMessage, DaemonMessage, Hello, PROTOCOL_VERSION, Reply, Request, Screen,
-    Sender, Welcome,
+    ApiError, ClientMessage, DaemonMessage, Entry, Hello, PROTOCOL_VERSION, Reply, Request, Screen,
+    Sender, SessionInfo, SessionState, Welcome,
 };
+use sente_core::event::EventKind;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, ReadHalf, WriteHalf};
 use tokio::time::{Instant, sleep};
 
@@ -32,6 +33,14 @@ pub struct Client {
 pub struct Terminal {
     pub output: BufReader<ReadHalf<Stream>>,
     pub input: WriteHalf<Stream>,
+}
+
+/// What came of a prompt.
+pub struct TurnResult {
+    /// Its state says how the turn ended. If the agent needs an answer, the turn can go on.
+    pub info: SessionInfo,
+    /// The last thing the agent said.
+    pub reply: Option<String>,
 }
 
 impl Client {
@@ -114,6 +123,57 @@ impl Client {
                 DaemonMessage::Reply { id, reply } if id == sent => return Ok(Ok(reply)),
                 DaemonMessage::Refused { id, error } if id == sent => return Ok(Err(error)),
                 update => self.updates.push_back(update),
+            }
+        }
+    }
+
+    /// Sends a prompt and waits until the agent is done or needs an answer.
+    pub async fn run(
+        &mut self,
+        session: &SessionInfo,
+        prompt: String,
+    ) -> Result<Result<TurnResult, ApiError>> {
+        let id = &session.id;
+        let open = Request::OpenSession {
+            session: id.clone(),
+            after: session.last_event,
+        };
+        for request in [Request::WatchSessions, open] {
+            if let Err(error) = self.request(request).await? {
+                return Ok(Err(error));
+            }
+        }
+        let prompt = Request::Prompt {
+            session: id.clone(),
+            text: prompt,
+        };
+        let sent = self.send(prompt).await?;
+        let mut result = TurnResult {
+            info: session.clone(),
+            reply: None,
+        };
+        // The daemon sends the state after a prompt before it answers the prompt, so that a state
+        // from before cannot look like the end.
+        let mut accepted = false;
+        loop {
+            match self.next().await?.context("the daemon has ended")? {
+                DaemonMessage::Reply { id, .. } if id == sent => accepted = true,
+                DaemonMessage::Refused { id, error } if id == sent => return Ok(Err(error)),
+                DaemonMessage::Session(info) if info.id == *id => result.info = *info,
+                DaemonMessage::Events { events, .. } => {
+                    for event in events {
+                        match event.entry {
+                            Entry::Prompt { .. } => result.reply = None,
+                            Entry::Agent(EventKind::Text { text, .. }) => result.reply = Some(text),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let state = &result.info.state;
+            if accepted && !matches!(state, SessionState::Starting | SessionState::Working) {
+                return Ok(Ok(result));
             }
         }
     }
