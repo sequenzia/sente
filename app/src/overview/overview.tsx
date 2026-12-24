@@ -1,6 +1,7 @@
 import type { Reply, Request, SessionInfo } from "../daemon/api";
 import { cardKey } from "../requests/cards";
 import { RequestCard } from "../requests/request-card";
+import { TerminalCard } from "../requests/terminal-card";
 import { useCards } from "../requests/use-cards";
 import { inOrder } from "../sessions";
 import { SessionTable } from "./session-table";
@@ -17,7 +18,7 @@ export function Overview({ sessions, unread, onOpen, request }: Props) {
   const { cards, area } = useCards(sessions);
   const onCards = new Set(cards.map(({ session }) => session.id));
   const others = inOrder(sessions, unread).filter(({ id }) => !onCards.has(id));
-  const waiting = sessions.filter((session) => session.waiting.length > 0).length;
+  const waiting = sessions.filter(({ state }) => state.type === "needs_you").length;
   return (
     <main className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex max-w-[1120px] flex-col gap-8 px-6 pt-9 pb-12">
@@ -39,9 +40,20 @@ export function Overview({ sessions, unread, onOpen, request }: Props) {
             className="grid grid-cols-[repeat(auto-fit,minmax(min(420px,100%),1fr))] items-start gap-4"
             {...area}
           >
-            {cards.map((card) => (
-              <RequestCard key={cardKey(card)} card={card} request={request} onOpen={onOpen} />
-            ))}
+            {cards.map((card) =>
+              card.request ? (
+                <RequestCard
+                  key={cardKey(card)}
+                  session={card.session}
+                  open={card.request}
+                  isOpen={card.isOpen}
+                  request={request}
+                  onOpen={onOpen}
+                />
+              ) : (
+                <TerminalCard key={cardKey(card)} card={card} onOpen={onOpen} />
+              ),
+            )}
           </div>
         )}
         {others.length > 0 && <SessionTable sessions={others} unread={unread} onOpen={onOpen} />}

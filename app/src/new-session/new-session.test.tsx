@@ -12,6 +12,7 @@ const markup = (sessions: SessionInfo[], models: AgentModels[] = []) =>
       sessions={sessions}
       models={models}
       open={undefined}
+      screen={() => ({ size: { columns: 100, rows: 30 }, colors: null })}
       request={() => new Promise(() => {})}
       onStarted={() => {}}
       onClose={() => {}}
@@ -32,6 +33,7 @@ test("the newest session's choices are suggested", () => {
     "ferry /code/ferry",
     "In the folder itself You see every change right away",
     "Codex",
+    "Chat",
     "Plan only The agent makes a plan and changes nothing",
   ]);
 });

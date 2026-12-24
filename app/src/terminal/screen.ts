@@ -9,6 +9,21 @@ import type { TerminalInput, TerminalLink, Terminals } from "./link";
 /** Agents print their screen again after each new size, so wait until the window has one. */
 const RESIZE_AFTER = 100;
 
+/**
+ * What a program should know about a terminal of this size, in pixels, before the terminal is shown.
+ * One that hears of another size while it starts draws its first screen twice.
+ */
+export function screenOf(width: number, height: number): Screen {
+  const box = document.createElement("div");
+  box.style.cssText = `position: fixed; visibility: hidden; width: ${width}px; height: ${height}px`;
+  document.body.append(box);
+  const terminal = new TerminalScreen(box);
+  const screen = terminal.screen();
+  terminal.dispose();
+  box.remove();
+  return screen;
+}
+
 /** A terminal that fills an element of the page. */
 export class TerminalScreen {
   #terminal: Terminal;

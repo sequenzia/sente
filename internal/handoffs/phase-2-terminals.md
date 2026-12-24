@@ -1,6 +1,6 @@
 # Phase 2: terminals
 
-Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. In Part B, step 6 is done, and the user tried it on 2026-12-24.
+Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. In Part B, steps 6 and 7 are done, and the user tried both on 2026-12-24.
 
 ## Start here
 
@@ -129,6 +129,27 @@ Checked on 2026-12-23 in the built Mac app and in Chrome with a stand-in for the
 
 - **A held key repeats, also in the chat.** Holding a letter used to offer its accents and typed it only once. macOS reads this setting once for the whole app, so the chat and the terminal cannot differ. Sente switches the offer off in `mac.rs`. Accents still work with Option, such as Option+E and then `e`. macOS does this only in the active window, so automated checks cannot see it. The user tried both on 2026-12-24.
 
+## Step 7 results
+
+Checked on 2026-12-24 with a stand-in for the agent, in Chrome and in the built Mac app with real key presses. Then with real agents in WebKit (Claude Code 2.1.358, Codex 0.180.0).
+
+| Check | Result |
+|---|---|
+| Start a session in a terminal, or move a chat to one | The terminal opens with the focus. The agent hears of one size only |
+| Move a real chat, Claude and Codex | Takes 1.0 s and 1.7 s. The terminal shows the conversation so far and continues it |
+| A turn starts while the question about moving is open | The move is refused, and the turn goes on |
+| Move in the middle of a turn | Asks first, and then stops the turn |
+| A terminal needs the user | It counts in the overview and has a card with the agent's reason, which opens the terminal |
+| ⌘[ in a terminal | Shows all sessions, and the agent gets no key. Does nothing while a dialog is open |
+| Quit with only idle terminals | Asks nothing, and they keep running |
+| Can the automated tests fail? | We made 15 mistakes, one at a time, and the tests noticed all of them |
+
+- **Moving always asks,** because it cannot be undone. The question names what would stop, and says if a message was typed but not sent.
+- **"Read the chat"** shows what was said before the move, without a message box.
+- **"Stopped" is a state of its own in the app too,** with a square mark. A chat that was idle for 15 minutes is stopped, and its next message starts the agent again.
+- **"Stop agents and quit" also closes idle terminals,** so the question says how many.
+- **The size of a terminal is measured before it is shown,** in an invisible one of the same size. An agent that hears of two sizes while it starts would draw its first screen twice.
+
 ## What to build
 
 ```mermaid
@@ -230,7 +251,7 @@ Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI t
 **Part B: the app**
 
 6. **The terminal view. Done,** see [Step 6 results](#step-6-results). Show, type, resize, leave and come back. **Stop and show the user,** because this is the part that has to feel right.
-7. **Everything around it.** The choice in "New session", "Open in terminal" in the chat, the states in the overview, quitting, and a way to leave the terminal with the keyboard, because Tab goes to the agent.
+7. **Everything around it. Done,** see [Step 7 results](#step-7-results). The choice in "New session", "Open in terminal" in the chat, the states in the overview, quitting, and a way to leave the terminal with the keyboard, because Tab goes to the agent.
 8. **Details.** Copy and paste, links, new-line keys, emoji widths, light and dark, and very fast output.
 9. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
 

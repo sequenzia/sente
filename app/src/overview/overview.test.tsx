@@ -29,6 +29,31 @@ test("a waiting session is a card and not also a row", () => {
   expect(shown.match(/Fix the timetable/g)).toHaveLength(1);
 });
 
+test("an agent that waits in its terminal says why, and can only be answered there", () => {
+  const terminal = session({
+    interface: "terminal",
+    title: "Push the tag",
+    state: { type: "needs_you" },
+    detail: "asks for permission",
+  });
+  const html = markup(terminal, session({ id: "b" }));
+  expect(text(html)).toContain("1 session needs you");
+  expect(text(html)).toContain("Asks for permission");
+  const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(([, name]) => name);
+  expect(buttons).toEqual(["Push the tag", "Open terminal", "Fix the timetable"]);
+});
+
+test("a stopped agent looks different from one that waits for a message", () => {
+  const mark = (fields: Partial<SessionInfo>) =>
+    /<td[^>]*><span class="flex[^"]*">(.*?)<\/td>/.exec(markup(session(fields)))?.[1] ?? "";
+  expect(text(mark({}))).toBe("Idle");
+  expect(text(mark({ agent_running: false }))).toBe("Stopped");
+  expect(mark({ agent_running: false }).replace("Stopped", "Idle")).not.toBe(mark({}));
+  // It has a state of its own, which matters more.
+  const failed = { type: "failed", data: { message: "No network" } } as const;
+  expect(text(mark({ agent_running: false, state: failed }))).toBe("Failed");
+});
+
 test("a reply that the user has not seen is marked", () => {
   expect(text(markup(session({ id: "unread" })))).toContain("New reply");
   expect(text(markup(session({ id: "seen" })))).not.toContain("New reply");

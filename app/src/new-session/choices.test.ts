@@ -40,6 +40,7 @@ const choices = (fields: Partial<Choices> = {}): Choices => ({
   model: null,
   inWorktree: null,
   worktreeName: "",
+  inTerminal: false,
   ...fields,
 });
 
@@ -82,8 +83,10 @@ test("a busy folder leads to a worktree, unless the user decides otherwise", () 
   expect(usesWorktree(choices({ inWorktree: true }), folder({ is_repository: false }))).toBe(false);
 });
 
+const SCREEN = { size: { columns: 100, rows: 30 }, colors: null };
+
 test("the request says what was chosen", () => {
-  const request = toRequest(choices({ model: "opus" }), folder());
+  const request = toRequest(choices({ model: "opus" }), folder(), () => SCREEN);
   expect(request).toEqual({
     type: "start_session",
     data: {
@@ -97,10 +100,17 @@ test("the request says what was chosen", () => {
     },
   });
   const workspace = (worktreeName: string) =>
-    toRequest(choices({ inWorktree: true, worktreeName }), folder());
+    toRequest(choices({ inWorktree: true, worktreeName }), folder(), () => SCREEN);
   const named = (name: string | null) => ({
     data: { workspace: { type: "new_worktree", data: { name } } },
   });
   expect(workspace(" retry ")).toMatchObject(named("retry"));
   expect(workspace(" ")).toMatchObject(named(null));
+});
+
+test("a session starts as a chat, unless the user chooses a terminal", () => {
+  const before = session({ interface: "terminal" });
+  expect(suggest([before], before).inTerminal).toBe(false);
+  const request = toRequest(choices({ inTerminal: true }), folder(), () => SCREEN);
+  expect(request).toMatchObject({ data: { terminal: SCREEN } });
 });

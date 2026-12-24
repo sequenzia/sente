@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "./button";
 import { Chat } from "./chat/chat";
 import { SessionList } from "./chat/session-list";
@@ -10,7 +10,7 @@ import { PlanUsage } from "./plan-usage";
 import { Quit } from "./quit/quit";
 import type { Quitting } from "./quit/quitting";
 import type { Terminals } from "./terminal/link";
-import { TerminalView } from "./terminal/terminal-view";
+import { nextScreen, TerminalView } from "./terminal/terminal-view";
 
 interface Props {
   daemon: Daemon;
@@ -25,9 +25,33 @@ export function App({ daemon, shell }: Props) {
   const [drafts] = useState(() => new Map<string, string>());
   const [isNew, setNew] = useState(false);
   const request = useCallback((request: Request) => daemon.request(request), [daemon]);
-  const onOpen = useCallback((session: string | null) => daemon.open(session), [daemon]);
+  // Whether the chat from before is shown instead of the terminal.
+  const [isReading, setReading] = useState(false);
+  const onOpen = useCallback(
+    (session: string | null) => {
+      setReading(false);
+      daemon.open(session);
+    },
+    [daemon],
+  );
+  const area = useRef<HTMLDivElement>(null);
+  const screen = () => nextScreen(area.current ?? document.body);
   const isEmpty = sessions.length === 0;
   const open = chat && sessions.find(({ id }) => id === chat.session);
+  const hasChat = chat?.log.items.some(({ type }) => type !== "note");
+
+  // In a terminal, every key without Command goes to the agent, also Tab.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey && event.key === "[" && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        onOpen(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onOpen]);
+
   return (
     <div className="flex h-screen flex-col">
       <header className="flex flex-none flex-wrap items-center gap-x-6 gap-y-3 border-line border-b px-6 py-3">
@@ -44,20 +68,32 @@ export function App({ daemon, shell }: Props) {
       )}
       {(status.type === "connected" || !isEmpty) && (
         // Dimmed while it can be out of date.
-        <div className={`flex min-h-0 flex-1 ${status.type === "failed" ? "opacity-50" : ""}`}>
+        <div
+          ref={area}
+          className={`flex min-h-0 flex-1 ${status.type === "failed" ? "opacity-50" : ""}`}
+        >
           {open ? (
             <>
               <SessionList sessions={sessions} unread={unread} current={open.id} onOpen={onOpen} />
-              {open.interface === "terminal" ? (
+              {open.interface === "terminal" && !isReading ? (
                 <TerminalView
                   key={open.id}
                   session={open}
                   terminals={shell}
                   isConnected={status.type === "connected"}
                   request={request}
+                  onChat={hasChat ? () => setReading(true) : undefined}
                 />
               ) : (
-                <Chat key={open.id} session={open} chat={chat} drafts={drafts} request={request} />
+                <Chat
+                  key={open.id}
+                  session={open}
+                  chat={chat}
+                  drafts={drafts}
+                  screen={screen}
+                  request={request}
+                  onTerminal={() => setReading(false)}
+                />
               )}
             </>
           ) : (
@@ -70,6 +106,7 @@ export function App({ daemon, shell }: Props) {
           sessions={sessions}
           models={models}
           open={open || undefined}
+          screen={screen}
           request={request}
           onStarted={onOpen}
           onClose={() => setNew(false)}

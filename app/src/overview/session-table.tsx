@@ -79,13 +79,18 @@ function Row({ session, isUnread, now, onOpen }: RowProps) {
         {more && <div className={`truncate text-[13px] ${color}`}>{more}</div>}
       </th>
       <td className={CELL}>
-        <StateMark state={session.state} />
+        <StateMark session={session} />
       </td>
       <td className={CELL}>
         <div className="truncate">{repository(session)}</div>
         <div className="truncate text-[13px] text-soft">{place(session)}</div>
       </td>
-      <td className={CELL}>{agentName(session.agent)}</td>
+      <td className={CELL}>
+        <div>{agentName(session.agent)}</div>
+        {session.interface === "terminal" && (
+          <div className="text-[13px] text-soft">In a terminal</div>
+        )}
+      </td>
       <td className={`${CELL} whitespace-nowrap pr-5 text-end text-soft`}>
         {isRunning(session) ? "now" : age(session.changed_at, now)}
       </td>

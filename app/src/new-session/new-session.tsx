@@ -8,6 +8,7 @@ import type {
   Place,
   Reply,
   Request,
+  Screen,
   SessionInfo,
 } from "../daemon/api";
 import { messageOf } from "../daemon/connection";
@@ -39,12 +40,14 @@ interface Props {
   models: readonly AgentModels[];
   /** The session that is open. The new one starts out with the same choices. */
   open: SessionInfo | undefined;
+  /** What an agent should know about its terminal before it starts. */
+  screen(): Screen;
   request(request: Request): Promise<Reply>;
   onStarted(session: string): void;
   onClose(): void;
 }
 
-export function NewSession({ sessions, models, open, request, onStarted, onClose }: Props) {
+export function NewSession({ sessions, models, open, screen, request, onStarted, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   // Fixed while the dialog is open, so that nothing in it moves when a session changes.
   const [recent] = useState(() => recentProjects(sessions, open));
@@ -75,7 +78,7 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
       if (!folder.trusted) {
         await request({ type: "trust_folder", data: folder.project });
       }
-      const reply = await request(toRequest(choices, folder));
+      const reply = await request(toRequest(choices, folder, screen));
       if (reply.type === "session") {
         // Closed first, because nothing behind an open dialog can get the focus.
         dialog.current?.close();
@@ -143,6 +146,22 @@ export function NewSession({ sessions, models, open, request, onStarted, onClose
                   onChoose={() => change({ agent, model: lastModel(sessions, agent) })}
                 />
               ))}
+            </div>
+          </Group>
+          <Group name="Interface">
+            <div className="grid grid-cols-2 gap-1.5">
+              <Option
+                group="interface"
+                name="Chat"
+                isChosen={!choices.inTerminal}
+                onChoose={() => change({ inTerminal: false })}
+              />
+              <Option
+                group="interface"
+                name="Its own terminal"
+                isChosen={choices.inTerminal}
+                onChoose={() => change({ inTerminal: true })}
+              />
             </div>
           </Group>
           <ModelChoice choices={choices} models={models} onChange={change} />

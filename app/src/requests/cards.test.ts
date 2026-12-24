@@ -14,7 +14,7 @@ const waiting = (id: string, changed_at: number, ...requests: string[]): Session
 const shown = (cards: Card[]) =>
   cards.map(
     ({ session, request, isOpen }) =>
-      `${session.id}${request.data.request}${isOpen ? "" : " closed"}`,
+      `${session.id}${request?.data.request ?? " terminal"}${isOpen ? "" : " closed"}`,
   );
 
 test("whoever has waited longest comes first", () => {
@@ -39,6 +39,19 @@ test("new cards never push others aside", () => {
   const earlier = waiting("a", 10, "1");
   const next = waiting("b", 40, "1", "2");
   expect(shown(arrange(before, [earlier, next], false))).toEqual(["b1", "a1", "b2"]);
+});
+
+test("an agent that waits in its terminal has one card, until it no longer waits", () => {
+  const terminal = (type: "needs_you" | "working") =>
+    session({ id: "t", interface: "terminal", changed_at: 5, state: { type } });
+  const a = waiting("a", 10, "1");
+  const before = arrange([], [a, terminal("needs_you")], false);
+  expect(shown(before)).toEqual(["t terminal", "a1"]);
+  const held = arrange(before, [a, terminal("working")], true);
+  expect(shown(held)).toEqual(["t terminal closed", "a1"]);
+  expect(shown(arrange(held, [a, terminal("working")], false))).toEqual(["a1"]);
+  // It asks again while the pointer is still there.
+  expect(shown(arrange(held, [a, terminal("needs_you")], true))).toEqual(["t terminal", "a1"]);
 });
 
 test("a card for a session that is gone closes", () => {

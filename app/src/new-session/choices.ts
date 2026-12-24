@@ -8,6 +8,7 @@ import type {
   Model,
   Place,
   Request,
+  Screen,
   SessionInfo,
 } from "../daemon/api";
 
@@ -21,6 +22,8 @@ export interface Choices {
   /** `null` until the user chooses. */
   inWorktree: boolean | null;
   worktreeName: string;
+  /** Starts the agent in its own terminal instead of a chat. */
+  inTerminal: boolean;
 }
 
 /** The same as in the session that is open, or else in the newest one. */
@@ -33,6 +36,7 @@ export function suggest(sessions: readonly SessionInfo[], open: SessionInfo | un
     model: example ? example.model : null,
     inWorktree: null,
     worktreeName: "",
+    inTerminal: false,
   };
 }
 
@@ -69,8 +73,9 @@ export function usesWorktree(choices: Choices, folder: FolderInfo): boolean {
   return folder.is_repository && (choices.inWorktree ?? folder.busy);
 }
 
-export function toRequest(choices: Choices, folder: FolderInfo): Request {
-  const { agent, mode, model, worktreeName } = choices;
+/** `screen` is what a terminal would look like, and only asked for if there will be one. */
+export function toRequest(choices: Choices, folder: FolderInfo, screen: () => Screen): Request {
+  const { agent, mode, model, worktreeName, inTerminal } = choices;
   return {
     type: "start_session",
     data: {
@@ -82,7 +87,7 @@ export function toRequest(choices: Choices, folder: FolderInfo): Request {
       workspace: usesWorktree(choices, folder)
         ? { type: "new_worktree", data: { name: worktreeName.trim() || null } }
         : { type: "folder" },
-      terminal: null,
+      terminal: inTerminal ? screen() : null,
     },
   };
 }

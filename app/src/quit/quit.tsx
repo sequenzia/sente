@@ -3,7 +3,7 @@ import { Button } from "../button";
 import type { SessionInfo } from "../daemon/api";
 import type { Daemon } from "../daemon/connection";
 import { Dialog } from "../dialog";
-import { detail, repository, stateName, title } from "../sessions";
+import { detail, isAtWork, repository, stateName, title } from "../sessions";
 import { StateDot } from "../state-mark";
 import { listen, type Quitting } from "./quitting";
 
@@ -26,6 +26,7 @@ export function Quit({ daemon, shell, sessions }: Props) {
   return (
     <QuitDialog
       sessions={sessions.filter(({ id }) => asked.includes(id))}
+      idleTerminals={sessions.filter(isIdleTerminal).length}
       onKeep={() => shell.quit()}
       onStop={async () => {
         await daemon.end();
@@ -37,15 +38,19 @@ export function Quit({ daemon, shell, sessions }: Props) {
 }
 
 interface DialogProps {
+  /** The ones at work. */
   sessions: readonly SessionInfo[];
+  /** How many more terminals would close. */
+  idleTerminals: number;
   onKeep(): void;
   onStop(): void;
   onCancel(): void;
 }
 
-export function QuitDialog({ sessions, onKeep, onStop, onCancel }: DialogProps) {
+export function QuitDialog({ sessions, idleTerminals, onKeep, onStop, onCancel }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [isStopping, setStopping] = useState(false);
+  const [alsoClosed] = useState(idleTerminals);
   return (
     <Dialog
       ref={dialog}
@@ -62,7 +67,7 @@ export function QuitDialog({ sessions, onKeep, onStop, onCancel }: DialogProps) 
           {sessions.map((session) => (
             <li key={session.id} className="flex items-start gap-2.5 py-1.5">
               <span className="flex pt-[5px]">
-                <StateDot state={session.state} />
+                <StateDot session={session} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium">{title(session)}</span>
@@ -74,8 +79,10 @@ export function QuitDialog({ sessions, onKeep, onStop, onCancel }: DialogProps) 
           ))}
         </ul>
         <p className="text-soft">
-          Agents can carry on without this window. After stopping, your next message continues the
-          conversation.
+          Agents can carry on without this window. After stopping, every conversation can be
+          continued.
+          {alsoClosed > 0 &&
+            ` Stopping also closes ${alsoClosed === 1 ? "1 idle terminal" : `${alsoClosed} idle terminals`}, with anything you typed there and did not send.`}
         </p>
       </div>
       <div className="flex justify-end gap-2.5 border-line border-t bg-card px-6 py-4">
@@ -100,8 +107,12 @@ export function QuitDialog({ sessions, onKeep, onStop, onCancel }: DialogProps) 
   );
 }
 
+function isIdleTerminal(session: SessionInfo): boolean {
+  return session.interface === "terminal" && session.agent_running && !isAtWork(session);
+}
+
 /** An idle agent is only listed for the commands that it left running. */
 function activity(session: SessionInfo): string {
   const about = session.state.type === "idle" ? detail(session) : null;
-  return (about ?? stateName(session.state)).replace(/^./, (first) => first.toLowerCase());
+  return (about ?? stateName(session)).replace(/^./, (first) => first.toLowerCase());
 }

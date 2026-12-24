@@ -57,9 +57,15 @@ test("without a connection, quitting still works", () => {
   expect(did).toEqual(["quit", "quit"]);
 });
 
-const markup = (sessions: SessionInfo[]) =>
+const markup = (sessions: SessionInfo[], idleTerminals = 0) =>
   renderToStaticMarkup(
-    <QuitDialog sessions={sessions} onKeep={() => {}} onStop={() => {}} onCancel={() => {}} />,
+    <QuitDialog
+      sessions={sessions}
+      idleTerminals={idleTerminals}
+      onKeep={() => {}}
+      onStop={() => {}}
+      onCancel={() => {}}
+    />,
   );
 
 test("the question says what each agent is doing", () => {
@@ -69,6 +75,12 @@ test("the question says what each agent is doing", () => {
   expect(html).toContain("Retry webhooks ferry, needs you");
   expect(html).toContain("Try the page ferry, still running: pnpm dev");
   expect(text(markup([working]))).toContain("This agent is still at work:");
+});
+
+test("the question says if stopping also closes terminals that are not at work", () => {
+  expect(text(markup([working]))).not.toContain("terminal");
+  expect(text(markup([working], 1))).toContain("also closes 1 idle terminal, with");
+  expect(text(markup([working], 2))).toContain("also closes 2 idle terminals, with");
 });
 
 test("Enter keeps the agents running", () => {

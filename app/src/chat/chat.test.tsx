@@ -4,6 +4,7 @@ import type { Entry, SessionInfo } from "../daemon/api";
 import { agent, approval, numbered, session, text } from "../testing";
 import { Chat } from "./chat";
 import { add, EMPTY } from "./log";
+import { MoveDialog } from "./move-dialog";
 
 const markup = (info: SessionInfo, ...entries: Entry[]) =>
   renderToStaticMarkup(
@@ -11,7 +12,9 @@ const markup = (info: SessionInfo, ...entries: Entry[]) =>
       session={info}
       chat={{ session: info.id, log: add(EMPTY, numbered(entries)), problem: null }}
       drafts={new Map([["a", "Half a message"]])}
+      screen={() => ({ size: { columns: 100, rows: 30 }, colors: null })}
       request={() => new Promise(() => {})}
+      onTerminal={() => {}}
     />,
   );
 
@@ -125,4 +128,41 @@ test("a new session takes its first message while the agent starts, and only one
   const from = { client: "app", acts_for: "person" as const };
   const sent = markup(starting, { type: "prompt", data: { text: "Hello", from } });
   expect(text(sent)).toMatch(/Stop$/);
+});
+
+test("a chat that has moved to the terminal can be read, but takes no messages", () => {
+  const html = markup(session({ interface: "terminal" }), {
+    type: "prompt",
+    data: { text: "Hello", from: { client: "app", acts_for: "person" } },
+  });
+  expect(text(html)).toContain("Hello");
+  expect(text(html)).toContain("Back to the terminal");
+  expect(html).not.toContain("<textarea");
+  expect(text(markup(session()))).toContain("Open in terminal");
+});
+
+test("moving a chat says what it ends", () => {
+  const question = (fields: Partial<SessionInfo>, hasDraft = false) =>
+    renderToStaticMarkup(
+      <MoveDialog
+        session={session(fields)}
+        hasDraft={hasDraft}
+        screen={() => ({ size: { columns: 100, rows: 30 }, colors: null })}
+        request={() => new Promise(() => {})}
+        onClose={() => {}}
+      />,
+    );
+  const submit = (html: string) =>
+    text(/<button type="submit".*?<\/button>/.exec(html)?.[0] ?? "none");
+
+  const idle = question({});
+  expect(submit(idle)).toBe("Open in terminal");
+  expect(text(idle)).not.toMatch(/stops|stays behind/);
+  const working = question({ state: { type: "working" } });
+  expect(text(working)).toContain("Claude is still at work. This stops the turn.");
+  expect(submit(working)).toBe("Stop and open in terminal");
+  const serving = question({ background: ["pnpm dev", "cargo watch"] });
+  expect(text(serving)).toContain("This stops what is still running: pnpm dev, cargo watch");
+  expect(submit(serving)).toBe("Stop and open in terminal");
+  expect(text(question({}, true))).toContain("stays behind");
 });

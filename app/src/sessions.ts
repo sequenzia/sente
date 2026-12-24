@@ -28,8 +28,13 @@ export function modeName(mode: Mode): string {
   return MODES[mode];
 }
 
-export function stateName(state: SessionState): string {
-  return STATES[state.type].name;
+export function stateName(session: SessionInfo): string {
+  return isStopped(session) ? "Stopped" : STATES[session.state.type].name;
+}
+
+/** Nothing has gone wrong, but the agent's process has ended. Idle agents still have one. */
+export function isStopped({ state, agent_running }: SessionInfo): boolean {
+  return state.type === "idle" && !agent_running;
 }
 
 export function isRunning({ state }: SessionInfo): boolean {

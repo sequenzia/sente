@@ -33,11 +33,13 @@ export function SessionList({ sessions, unread, current, onOpen }: Props) {
     >
       <button
         type="button"
+        aria-keyshortcuts="Meta+["
         className="mb-1.5 flex min-h-9 flex-none items-center gap-2 rounded-lg px-2.5 text-soft hover:bg-raised"
         onClick={() => onOpen(null)}
       >
         <BackArrow />
         All sessions
+        <kbd className="ml-auto font-sans text-[13px]">⌘[</kbd>
       </button>
       {shown.map((session) => {
         const isCurrent = session.id === current;
@@ -51,7 +53,7 @@ export function SessionList({ sessions, unread, current, onOpen }: Props) {
             onClick={() => onOpen(session.id)}
           >
             <span className="flex pt-[5px]">
-              <StateDot state={session.state} />
+              <StateDot session={session} />
             </span>
             <span className="min-w-0 flex-1">
               <span className={`block truncate ${isCurrent || isUnread ? "font-semibold" : ""}`}>
@@ -62,7 +64,7 @@ export function SessionList({ sessions, unread, current, onOpen }: Props) {
                 {isUnread ? (
                   <span className="text-working">new reply</span>
                 ) : (
-                  stateName(session.state).toLowerCase()
+                  stateName(session).toLowerCase()
                 )}
               </span>
             </span>

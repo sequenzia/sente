@@ -1,5 +1,5 @@
-import type { SessionState } from "./daemon/api";
-import { stateName } from "./sessions";
+import type { SessionInfo, SessionState } from "./daemon/api";
+import { isStopped, stateName } from "./sessions";
 
 const HOLLOW = "rounded-full border-soft";
 const HALF = `${HOLLOW} bg-linear-to-r from-50% from-soft to-50% to-transparent`;
@@ -17,15 +17,18 @@ const MARKS: Record<SessionState["type"], string> = {
   idle: HOLLOW,
 };
 
-export function StateDot({ state }: { state: SessionState }) {
-  return <span aria-hidden="true" className={`size-2.5 flex-none border-2 ${MARKS[state.type]}`} />;
+const STOPPED = "rounded-xs border-soft";
+
+export function StateDot({ session }: { session: SessionInfo }) {
+  const look = isStopped(session) ? STOPPED : MARKS[session.state.type];
+  return <span aria-hidden="true" className={`size-2.5 flex-none border-2 ${look}`} />;
 }
 
-export function StateMark({ state }: { state: SessionState }) {
+export function StateMark({ session }: { session: SessionInfo }) {
   return (
     <span className="flex items-center gap-2">
-      <StateDot state={state} />
-      {stateName(state)}
+      <StateDot session={session} />
+      {stateName(session)}
     </span>
   );
 }
