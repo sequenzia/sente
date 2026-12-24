@@ -5,8 +5,7 @@ import type { Chat as OpenChat } from "../daemon/connection";
 import { cardKey } from "../requests/cards";
 import { RequestCard } from "../requests/request-card";
 import { useCards } from "../requests/use-cards";
-import { agentName, modeName, place, repository, title } from "../sessions";
-import { StateMark } from "../state-mark";
+import { SessionHeader } from "../session-header";
 import { ChatLog } from "./chat-log";
 import { Composer } from "./composer";
 import { useScroll } from "./use-scroll";
@@ -25,7 +24,7 @@ export function Chat({ session, chat, drafts, request }: Props) {
   const { box, content, fixed, isAtEnd, toEnd, stay } = useScroll(isHeld);
   return (
     <main className="flex min-w-0 flex-1 flex-col">
-      <Header session={session} />
+      <SessionHeader session={session} />
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={box}
@@ -70,24 +69,5 @@ export function Chat({ session, chat, drafts, request }: Props) {
       </div>
       <Composer session={session} isTurnRunning={isTurnRunning} drafts={drafts} request={request} />
     </main>
-  );
-}
-
-function Header({ session }: { session: SessionInfo }) {
-  const { agent, model, mode, state } = session;
-  return (
-    <div className="flex-none border-line border-b px-7 py-3.5">
-      <h1 className="truncate font-semibold text-[17px] leading-snug">{title(session)}</h1>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[13px] text-soft">
-        <span role="status" className="text-ink">
-          <StateMark state={state} />
-        </span>
-        <span>
-          {repository(session)}, {place(session)}
-        </span>
-        <span>{model ? `${agentName(agent)}, ${model}` : agentName(agent)}</span>
-        <span>{modeName(mode)}</span>
-      </div>
-    </div>
   );
 }

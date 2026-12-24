@@ -1,6 +1,6 @@
 # Phase 2: terminals
 
-Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. Part B has not started.
+Written and approved by the user on 2026-12-23, with all eight [recommendations](#decisions). Part A is done, and the user tried it the same day. In Part B, step 6 is done, and the user tried it on 2026-12-24.
 
 ## Start here
 
@@ -22,7 +22,7 @@ Already decided, and not open again: both chat and terminal modes, moving only f
 | 4 | Can a new session start in a terminal? | Yes. "New session" gets a choice between chat and terminal, and starts with chat | Otherwise you would have to start a chat only to move it |
 | 5 | Plain shell terminals too, for example for a dev server? | Not in Phase 2 | The same parts would carry it, so it is cheap to add later. It needs its own decisions, such as where such a terminal belongs and when it ends |
 | 6 | Should idle terminals be stopped after 15 minutes, like idle chats? | No. A terminal runs until you or its program ends it | Restarting a chat's agent is invisible. A terminal would visibly close, with whatever you had typed. An idle Claude uses about 140 MB |
-| 7 | Which new dependencies? | The four packages below for the page, none for Rust | Each is listed with its use |
+| 7 | Which new dependencies? | The four packages below for the page, none for Rust. One was added later, see below | Each is listed with its use |
 | 8 | May the checks run real turns on the user's Claude and ChatGPT plans? | Yes, short ones with the smallest models, as in Phase 1 | Status, moving and resuming need real agents |
 
 ### Dependencies
@@ -33,6 +33,8 @@ Already decided, and not open again: both chat and terminal modes, moving only f
 | `@xterm/addon-webgl` 0.19 | Drawing it. In Phase 0, only WebGL was fast enough |
 | `@xterm/addon-fit` 0.11 | Rows and columns for the space there is |
 | `@xterm/addon-unicode11` 0.9 | Emoji widths that match herdr-core's |
+
+Added on 2026-12-24 with the user's approval: the Rust crate `objc2-foundation`, for one Mac setting that makes held keys repeat. Tauri already includes it, so nothing new is downloaded.
 
 Ask before adding anything else. The module that talks to herdr-core is ours, because its protocol is small: JSON messages and frames with a 9-byte header.
 
@@ -87,6 +89,7 @@ Checked on 2026-12-23 with the same versions, and short real turns (`haiku`, `gp
 | `~/.codex/config.toml` | Unchanged |
 | `sente probe claude` and `probe codex` after the adapter changes | All nine checks pass for both |
 | `sente probe terminals` | All eight checks pass with herdr-core 0.1.23 |
+| The probes clean up | They delete their own sessions from Codex's history, also after Ctrl+C. All others stay |
 | Can the automated tests fail? | We put 14 mistakes into a copy of the code, one at a time. The tests noticed 13. The last one is now covered: without confirming what it receives, the daemon would get no more status changes after 256 KB |
 
 When the daemon is killed, an open window in the command line ends and says that the agent keeps running. `sente open <id>` shows it again.
@@ -103,6 +106,28 @@ Two limits to know:
 
 - **Codex shows no title for its task.** An empty Codex session is only stored once it has a name, so Sente names it after the folder, and Codex keeps that name.
 - **Your own Claude rules still count.** A command that your settings allow is not asked about, also in "Asks before acting".
+
+## Step 6 results
+
+Checked on 2026-12-23 in the built Mac app and in Chrome with a stand-in for the agent, and in WebKit with real agents.
+
+| Check | Result |
+|---|---|
+| Size | The program gets the window's size. Three quick changes arrive as one |
+| Two windows of different sizes | The one used last decides, also after typing only |
+| 11 MB of output at once | 0.3 s in the Mac app. In Chrome, no frame took longer than 22 ms |
+| Kill the daemon | Typing works again after 0.3 s, without a click |
+| Leave and come back | The connection is closed and opened again, with the same screen |
+| An agent that has ended | "Start again" continues a real conversation, with the focus in the terminal |
+| A program asks the terminal something | It gets one answer, from herdr-core, and none from the window |
+| Security policy | Styles are allowed, scripts are as strict as before. Without the change, WebKit blocks the styles of xterm.js |
+| Can the automated tests fail? | We made five mistakes, one at a time, and the tests noticed all of them |
+
+- **xterm.js answers questions from programs by itself,** and its public interface does not tell these answers from typing. Sente uses an internal event of xterm.js to pass on only what the user types. A test covers it, so an update that changes this is noticed.
+- **Low contrast is corrected,** because programs choose colors that cannot be read on every background. An agent with a dark theme still draws dark areas in a light window. That is a setting of the agent.
+- **A bar below the terminal** says that the agent has ended. It must not cover the terminal, because the last lines often say why.
+
+- **A held key repeats, also in the chat.** Holding a letter used to offer its accents and typed it only once. macOS reads this setting once for the whole app, so the chat and the terminal cannot differ. Sente switches the offer off in `mac.rs`. Accents still work with Option, such as Option+E and then `e`. macOS does this only in the active window, so automated checks cannot see it. The user tried both on 2026-12-24.
 
 ## What to build
 
@@ -186,7 +211,7 @@ A chat without any message has no conversation to resume, so the terminal starts
 - Links open in the browser, and only `http` and `https`.
 - A program may put text on the clipboard, but never read it.
 - Colors follow the light or dark appearance of the app.
-- xterm.js adds style elements, which the page's security policy blocks today. Allow no more than it needs, and keep scripts as strict as they are.
+- xterm.js adds style elements, so the page's security policy allows inline styles. Scripts stay as strict as they were.
 
 ## Steps
 
@@ -204,8 +229,8 @@ Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI t
 
 **Part B: the app**
 
-6. **The terminal view.** Show, type, resize, leave and come back. **Stop and show the user,** because this is the part that has to feel right.
-7. **Everything around it.** The choice in "New session", "Open in terminal" in the chat, the states in the overview, and quitting.
+6. **The terminal view. Done,** see [Step 6 results](#step-6-results). Show, type, resize, leave and come back. **Stop and show the user,** because this is the part that has to feel right.
+7. **Everything around it.** The choice in "New session", "Open in terminal" in the chat, the states in the overview, quitting, and a way to leave the terminal with the keyboard, because Tab goes to the agent.
 8. **Details.** Copy and paste, links, new-line keys, emoji widths, light and dark, and very fast output.
 9. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
 

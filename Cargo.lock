@@ -2599,9 +2599,11 @@ name = "sente-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "objc2-foundation",
  "sente-core",
  "sente-daemon",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tokio",

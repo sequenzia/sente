@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sente is a native desktop control plane for running several AI coding agents (Claude Code and Codex first) from a single workspace, across several repositories at once. Mac comes first, then Windows. Agents on remote Linux machines come later.
 
-**Phases 0 and 1 are done:** a daemon that owns the sessions, a command-line client, and the Mac app with the overview, the chat, new sessions, and closing and quitting. **Phase 2 (terminals) is in progress:** the daemon and the command line can do them, the app cannot yet.
+**Phases 0 and 1 are done:** a daemon that owns the sessions, a command-line client, and the Mac app with the overview, the chat, new sessions, and closing and quitting. **Phase 2 (terminals) is in progress:** the daemon and the command line can do them. The app can show them, but not start or move a session to one yet.
 - `internal/handoffs/sente-agent-control-plane.md`: the design reference, with goals, decision status, protocol notes, Phase 0 results, phases and open questions.
 - `internal/handoffs/phase-0-connections.md`: the original Phase 0 plan.
 - `internal/handoffs/phase-1-daemon-chat-overview.md`: the Phase 1 plan and its results.
@@ -40,7 +40,7 @@ pnpm test                                       # also: pnpm check (Biome), pnpm
 cargo clippy -p sente-app                       # also: cargo test -p sente-app. The other cargo commands leave the app out
 ```
 
-`probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. After changing an adapter, run the probe for that agent. After changing `herdr.rs`, or after `hc update`, run `probe terminals`.
+`probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. Probes delete their own sessions from Codex's history when they end (`codex_history.rs`). After changing an adapter, run the probe for that agent. After changing `herdr.rs`, or after `hc update`, run `probe terminals`.
 
 Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents or the real `hc`. `test-helper/core.rs` stands in for herdr-core.
 
@@ -59,7 +59,7 @@ Daemon (Rust): owns agent processes, sessions, numbered event log, files, Git
         '-- terminals        -> herdr-core, or portable-pty as the fallback
 ```
 
-Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app/src` is the UI and `app/src-tauri` the window around it, which passes messages between the UI and the daemon and has the Mac menu.
+Layout: `crates/core` (events, adapters, protocol types), `crates/daemon` (sessions, storage, worktrees, socket) and `crates/cli` (the `sente` program, which is also the daemon). `app/src` is the UI and `app/src-tauri` the window around it, which passes messages between the UI and the daemon and has what is special on a Mac (`mac.rs`).
 
 In the daemon, one task per session (`session.rs`) owns the agent, its open approvals and the clients that show it, so requests never race. `hub.rs` holds what sessions share.
 
@@ -67,7 +67,7 @@ In the daemon, one task per session (`session.rs`) owns the agent, its open appr
 
 In `core`, an adapter (`claude.rs`, `codex.rs`) is a state machine with no I/O: a line comes in, events and replies come out. `Session` does all the I/O. This is what lets `tests/replay.rs` run recorded sessions through the adapters.
 
-In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows, and `new-session/choices.ts` decides what a new session starts with. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome. A dialog that Chrome drew correctly was 2 pixels high there.
+In the UI, `daemon/connection.ts` holds everything the daemon has said, and components only show it. `chat/log.ts` turns a session's events into what its chat shows, and `new-session/choices.ts` decides what a new session starts with. In `terminal/`, `emulator.ts` is xterm.js without a page, so that tests can use it, and `screen.ts` puts it into the window. herdr-core answers what programs ask, so a window must only pass on what the user types. Only `shell.ts` knows about Tauri. The window loads nothing but the UI, and opens links in the browser. Tests run in plain Node, without a browser, so they cannot see layout. Check new layouts in the Mac app itself: it draws with WebKit, which differs from Chrome. A dialog that Chrome drew correctly was 2 pixels high there.
 
 Raise `PROTOCOL_VERSION` when an older client or daemon could not understand a change. New fields in stored types need `#[serde(default)]`, unless they are an `Option`.
 

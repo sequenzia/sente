@@ -9,8 +9,15 @@ import { Overview } from "./overview/overview";
 import { PlanUsage } from "./plan-usage";
 import { Quit } from "./quit/quit";
 import type { Quitting } from "./quit/quitting";
+import type { Terminals } from "./terminal/link";
+import { TerminalView } from "./terminal/terminal-view";
 
-export function App({ daemon, shell }: { daemon: Daemon; shell: Quitting }) {
+interface Props {
+  daemon: Daemon;
+  shell: Quitting & Terminals;
+}
+
+export function App({ daemon, shell }: Props) {
   const { status, sessions, usage, models, chat, unread } = useSyncExternalStore(
     daemon.subscribe,
     daemon.snapshot,
@@ -41,7 +48,17 @@ export function App({ daemon, shell }: { daemon: Daemon; shell: Quitting }) {
           {open ? (
             <>
               <SessionList sessions={sessions} unread={unread} current={open.id} onOpen={onOpen} />
-              <Chat key={open.id} session={open} chat={chat} drafts={drafts} request={request} />
+              {open.interface === "terminal" ? (
+                <TerminalView
+                  key={open.id}
+                  session={open}
+                  terminals={shell}
+                  isConnected={status.type === "connected"}
+                  request={request}
+                />
+              ) : (
+                <Chat key={open.id} session={open} chat={chat} drafts={drafts} request={request} />
+              )}
             </>
           ) : (
             <Overview sessions={sessions} unread={unread} onOpen={onOpen} request={request} />

@@ -16,6 +16,7 @@ clap = { version = "4", features = ["derive"] }
 claude-codes = "=2.1.355"
 codex-codes = "=0.169.44"
 libc = "0.2"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
 rusqlite = { version = "0.44", features = ["fallible_uint"] }
 sente-core = { path = "crates/core" }
 sente-daemon = { path = "crates/daemon" }

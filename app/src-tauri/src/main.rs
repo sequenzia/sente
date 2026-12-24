@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "macos")]
 mod mac;
+mod terminal;
 
 use std::sync::Mutex;
 
@@ -154,12 +155,16 @@ fn main() {
         .plugin(links())
         .manage(Connection::default())
         .manage(QuitListener::default())
+        .manage(terminal::Shown::default())
         .invoke_handler(tauri::generate_handler![
             connect,
             send,
             listen_for_quit,
             show_window,
-            quit
+            quit,
+            terminal::open_terminal,
+            terminal::send_to_terminal,
+            terminal::close_terminal
         ]);
     #[cfg(target_os = "macos")]
     let builder = mac::set_up(builder);
