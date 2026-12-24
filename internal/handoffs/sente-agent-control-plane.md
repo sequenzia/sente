@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 has no plan yet.
+**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 is in progress, following [phase-3-daily-use.md](phase-3-daily-use.md).
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 

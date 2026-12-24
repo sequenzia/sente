@@ -1,0 +1,126 @@
+# Phase 3: useful every day
+
+Written and approved by the user on 2026-12-24, with all nine [recommendations](#decisions).
+
+## Start here
+
+Phase 3 closes the gap between "the agent is done" and "the work is in a pull request". You see what an agent changed, commit it and open a pull request without leaving Sente, and hear from Sente when an agent needs you. Scripts can use Sente too.
+
+1. Read this file. It covers how to do Phase 3.
+2. Read [sente-agent-control-plane.md](sente-agent-control-plane.md) for the design, mainly "Worktrees" and "Permissions and autonomy".
+3. Stop where the steps say so. Part B does not start until the user has tried Part A.
+
+Already decided, and not open again: the daemon does all Git work, so the UI never touches the disk. Every client uses the same protocol. Only the user merges.
+
+## Decisions
+
+| # | Question | Recommendation | Why |
+|---|---|---|---|
+| 1 | What counts as a session's changes? | Everything since it started: commits, open changes and new files. In a folder that several sessions share, say that others' changes are included | Agents often commit by themselves, so open changes alone would miss work |
+| 2 | What gets committed? | All changed files. Whole files can be left out, parts of a file cannot | Enough for most work, and simple |
+| 3 | When? | Only while the agent is idle, with the user's own Git, hooks and signing | A commit during a turn would catch half-finished work |
+| 4 | Who writes the message? | Sente fills in the session's title, and the user edits it | Asking the agent would cost a turn |
+| 5 | How do pushes and pull requests work? | Through the user's own `git` and `gh`, after the user has seen the title and the text. Never push to the default branch, force-push or merge | Sente stores no GitHub login, as with the agents |
+| 6 | When does Sente notify? | When an agent needs the user, fails or finishes, unless the user is looking at that session. A click opens the session. The notification shows the title and the state only, and cannot approve anything | A command could be private, and notifications appear on a locked screen. Approving needs the full request in view |
+| 7 | What can scripts do? | `sente run` sends a prompt, waits, and prints the result as JSON. If the agent needs an answer, it ends with an exit code of its own | Never answer for the user |
+| 8 | How are changes drawn? | By our own code, without syntax colors at first | No new package, and full control over large files |
+| 9 | Where do the tests run? | On GitHub for every pull request: all tests on a Mac, and the compile check for Windows | So far they only run by hand |
+
+### Dependencies
+
+- New Rust crate, only on Mac: `objc2-user-notifications`. Tauri's own notification plugin does not tell the app about clicks.
+- Needed on the user's machine for pull requests: `gh`, logged in. Everything else works without it.
+
+## What was tested for this plan
+
+Checked on 2026-12-24 with Git 2.52 in a throwaway repository with 6,000 files.
+
+| Question | Result |
+|---|---|
+| Can we show new files without changing the agent's index? | Yes. `git diff` alone leaves them out. With a copy of the index as `GIT_INDEX_FILE`, `git add -A` and `git diff --cached` show them, and the real index stays the same. 0.02 s |
+| Does reading work while the agent's Git holds the lock? | Yes. Committing does not, and Git says why |
+| What happens to a push that needs a password? | With `GIT_TERMINAL_PROMPT=0` it fails at once and says why |
+| Does Sente know where a session started? | No. The starting commit is not stored |
+| Can the Dock icon show a number? | Yes, Tauri can do it |
+| How is the app signed? | Only for this Mac (ad hoc), without a certificate. Whether macOS allows it to notify is open, see step 1 |
+
+## What to build
+
+### Daemon
+
+- **Starting commit:** stored with each new session. Sessions from before use the point where their branch left the default branch, and the last commit if there is none.
+- **Reading never disturbs the agent.** Use a copy of the index and `--no-optional-locks`.
+- **Limits:** list every file, but send the content of one file at a time, and only up to a size that the window can draw. Binary files show their size only.
+- **Default branch:** ask the remote's `HEAD`, then `gh`. If neither knows it, refuse to push instead of guessing.
+- **Push** names the branch on both sides, so that a different upstream setting cannot send it to another branch.
+- **Commit** takes exactly the files that the user saw. If one has changed since, refuse and show the changes again.
+- Commands that wait for a server get a time limit, and never a chance to ask for a password.
+
+### Protocol
+
+New requests for the list of changes, one file's changes, commit, push and pull request. This raises `PROTOCOL_VERSION`. The daemon answers what is possible for a session, so the UI and the command line only show it.
+
+### App
+
+- The changes belong to a session and are one click away from its chat or its terminal.
+- Committing, pushing and opening a pull request are separate steps. Each says exactly what it will do, and where.
+- The app notifies, not the daemon, because macOS only allows it for apps. So there are none after quitting.
+
+## Steps
+
+Run `cargo test`, `cargo clippy`, the Windows check (without `app`) and the UI tests after each step.
+
+**Part A: the daemon and the command line**
+
+1. **Open questions.** Whether macOS allows notifications from an app without a certificate, whether that survives a rebuild, and how large a file WebKit can draw. **Stop if an answer contradicts this plan.**
+2. **Automatic tests on GitHub.**
+3. **Changes.** The starting commit, the list, and one file at a time.
+4. **Commit, push and pull request.** The automated tests use a local folder as the remote and a stand-in for `gh`, so that they can never reach GitHub. Ask the user before one real try in a private throwaway repository.
+5. **Command line.** `sente run`, and commands for the changes, commit and pull request.
+
+**Stop and show the user:** a small task from prompt to pull request, from the command line only.
+
+**Part B: the app**
+
+6. **Mock-up of the changes view.** **Stop, and let the user choose.**
+7. **The changes view,** for chats and terminals.
+8. **Commit, push and pull request in the app. Stop and show the user.**
+9. **Notifications,** and the number of waiting sessions on the Dock icon.
+10. **Final checks and write-up.** Run the checks below with real agents and record the results in the design doc.
+
+## Checks
+
+For each one, first show that the check can fail.
+
+1. The changes match Git's own answer for new, deleted, renamed, binary and very large files, and for names with spaces, accents and line breaks.
+2. Looking at changes leaves the index, the status and a running agent's Git alone.
+3. A commit has exactly the chosen files. A file that changed in between is noticed.
+4. Pushing to the default branch is refused, also when the branch has another name on GitHub, or an upstream setting points there.
+5. A failing hook, a missing login, a missing `gh` and no network give a clear message, and nothing is half done.
+6. Pressing the button twice makes one commit and one pull request.
+7. `sente run` ends with the right code when the agent finishes, fails, needs an answer or reaches the usage limit.
+8. Each event gives exactly one notification, and none for the session in view. No command appears in one.
+9. A file with 20,000 changed lines keeps the window at 60 frames a second.
+10. Sessions from Phases 1 and 2 still open and show their changes.
+11. The tests on GitHub fail when a test fails.
+
+## Not in Phase 3
+
+- Comments on single lines, and sending them to the agent.
+- Merging, resolving conflicts, and updating a branch from the default branch.
+- Issues, and agents that lead other agents (Phase 4).
+- Pull requests on other services than GitHub. Pushing works with any remote.
+- Notifications after quitting, or on another device.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| macOS refuses notifications without a certificate | Step 1 finds out before anything is built on it. The number on the Dock icon needs no permission |
+| Something private gets pushed | The user sees every file, the title and the text before each step, and each step needs its own click |
+| The user's hooks take long or ask something | A time limit, no terminal to ask in, and the hook's own message |
+| `gh` changes its output | Only its documented `--json` fields are read |
+
+## Done when
+
+Every check passes on Mac, the user has taken real work from a prompt to a pull request with Sente, and the design doc records the results. Then stop. Phase 4 needs its own plan and the user's go-ahead.
