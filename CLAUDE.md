@@ -92,6 +92,7 @@ Rules that shape most changes:
 ## Working with the agents
 
 - Agents get the environment of the user's login shell, never the daemon's own. Look programs up with `Environment::find`, because the wrapper crates search this process's `PATH`.
+- An agent's own rules count in every mode. If the user's Claude settings allow a tool, a session in mode `ask` does not ask for it. A test that needs an approval puts `permissions.ask` into `.claude/settings.json` of its throwaway repository.
 - When Sente or a probe launches an agent, clean its environment first. A `claude` started from inside a Claude Code session inherits that session's ID and messaging token. The Phase 0 handoff lists the variables.
 - Do not use `claude --bare`. It ignores the subscription login.
 - Test agents only in throwaway repositories, and test herdr-core only in a separate `HC_SESSION`.

@@ -1,7 +1,9 @@
 //! From changed files to a pull request. The server is a folder, and `gh` is a script, so that no
 //! test can reach GitHub.
 
-use sente_core::api::{Changes, NewPullRequest, PullRequest, PullRequests, Remote, Unpushed};
+use sente_core::api::{
+    ChangeKind, Changes, NewPullRequest, PullRequest, PullRequests, Remote, Unpushed,
+};
 
 use super::changes::{commit, file_names, in_worktree, stage, titles, write};
 use super::*;
@@ -162,6 +164,55 @@ async fn a_commit_has_exactly_the_chosen_files() {
     assert_eq!(git(&root, &["show", ":staged.txt"]), "1");
     let status = git(&root, &["status", "--porcelain"]);
     assert_eq!(status, "M notes.txt\nAM staged.txt\n?? later.txt");
+}
+
+#[tokio::test]
+async fn files_folders_and_links_can_replace_each_other() {
+    let world = World::new().await;
+    let folder = world.repository("repo", "");
+    set_author(&folder);
+    write(&folder, "tool", "a\nb\nc\nd\n");
+    write(&folder, "parts/one.txt", "1\n");
+    write(&folder, "parts/two.txt", "2\n");
+    commit(&folder, "More files");
+    let mut viewer = world.client("test").await;
+    let (id, root) = in_worktree(&mut viewer, &folder).await;
+    std::fs::remove_file(root.join("tool")).unwrap();
+    write(&root, "tool/main", "a\nb\nc\nd\n");
+    write(&root, "tool/help", "new\n");
+    std::fs::remove_dir_all(root.join("parts")).unwrap();
+    write(&root, "parts", "1 and 2\n");
+    std::os::unix::fs::symlink("nowhere", root.join("link")).unwrap();
+    let index = || git(&root, &["ls-files", "--stage"]);
+    let (before, changes) = (index(), viewer.changes(&id).await);
+    let moved = ChangeKind::Renamed {
+        from: "tool".to_owned(),
+    };
+    assert!(changes.uncommitted.iter().any(|file| file.kind == moved));
+
+    add_hook(&folder, "pre-commit", "exit 1");
+    let all = file_names(&changes.uncommitted);
+    for files in [&all[..], &["tool/help"]] {
+        viewer.error(commit_files(&id, &changes, "No", files)).await;
+        assert_eq!(index(), before, "{files:?}");
+    }
+    add_hook(&folder, "pre-commit", "exit 0");
+    viewer
+        .ok(commit_files(&id, &changes, "Turn both around", &all))
+        .await;
+    assert_eq!(viewer.changes(&id).await.uncommitted, []);
+    let files = git(&root, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert_eq!(files, "link\nnotes.txt\nparts\ntool/help\ntool/main");
+
+    // Git cannot take the old file away alone.
+    std::fs::remove_file(root.join("parts")).unwrap();
+    write(&root, "parts/three.txt", "3\n");
+    write(&root, "parts.txt", "only a similar name\n");
+    let (before, changes) = (index(), viewer.changes(&id).await);
+    let alone = commit_files(&id, &changes, "No", &["parts", "parts.txt"]);
+    let error = viewer.error(alone).await;
+    assert!(error.starts_with("parts is a folder now"), "{error}");
+    assert_eq!(index(), before);
 }
 
 #[tokio::test]

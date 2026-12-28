@@ -161,6 +161,34 @@ What we learned:
 - Setting the focus does nothing while the app is hidden, for example after closing its window. Bringing it back needs `unhide:`, which also makes it active.
 - macOS ends a program without a bundle that asks for the notification center.
 
+**Step 10, final checks,** on 2026-12-27 with Claude Code 2.1.358, Codex 0.180.0, herdr-core 0.1.23, Git 2.52 and `gh` 2.83.2. Neither the agents nor the adapters have changed since Phase 2, so the probes did not run again. Real agents worked in throwaway repositories with local folders as the remote and a stand-in for `gh`. Each check also ran once against something wrong on purpose, and noticed it.
+
+| Check | Result |
+|---|---|
+| 1. Same as Git's own answer | Passed. A real Claude and a real Codex each made 34 kinds of changes, compared with plain Git in a separate clone. 0.9 s, with 77 MB of new files |
+| 2. Looking disturbs nothing | Passed. A real Claude ran 180 Git commands while three clients looked 188 times, and none failed. With a plain `git add` next to it, 67 failed |
+| 3. A commit has exactly the chosen files | Passed after two fixes, see below |
+| 4. The default branch is never pushed | Passed with other names, with settings that point to it, when it changes in between, and when the server does not say what it is |
+| 5. Clear messages, and nothing half done | Passed after two messages were made clearer. A server that never answers is given up after 60 s |
+| 6. Pressing twice | Passed. Three at once from several clients, and three clicks in the app, make one commit, one push and one pull request |
+| 7. How `sente run` ends | Passed with both agents: finished, failed, killed, interrupted and waiting for an answer. The usage limit was a recorded answer, because it cannot be reached on purpose |
+| 8. One notification for each event | Passed in the Mac app with real agents, with a log in place of macOS |
+| 9. 20,000 changed lines | Passed in the Mac app: 60 frames a second, shown after 0.6 s |
+| 10. Sessions from Phases 1 and 2 | Passed with real sessions from both versions, also one in a terminal that ran on through the upgrade |
+| 11. The tests on GitHub fail when a test fails | Open, because it needs a pull request. The same commands pass in a fresh clone with an empty home folder, and stop at a failing test |
+
+Found and fixed:
+
+- A commit failed if a file had become a folder with the same name. Git removes such a file by itself when something in the folder is committed, and fails if it is asked to. After any failed commit of this kind, the index had also lost the file.
+- A new symbolic link to something that does not exist could not be committed.
+- Without a login, Git only said "unable to get password from user". Sente now says what to do, and names the server that did not answer.
+
+What we learned:
+
+- **An agent's own rules count in every mode.** If the user's Claude settings allow `Write` or `Bash` in general, a session that "asks before acting" does not ask for them. Checks that need an approval put `permissions.ask` into the settings of the throwaway repository.
+
+Still open: check 11, a real notification with a click on it, and whether its permission survives a rebuild.
+
 ## Checks
 
 For each one, first show that the check can fail.

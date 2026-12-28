@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 is in progress, following [phase-3-daily-use.md](phase-3-daily-use.md).
+**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 is built and checked except for two points, see its [results](#phase-3-results) and [phase-3-daily-use.md](phase-3-daily-use.md).
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 
@@ -450,6 +450,19 @@ What matters for later phases:
 - **An agent that asks in plain text shows as idle,** because it has ended its turn. This matters for a lead agent that waits for its workers (Phase 4).
 - **Terminals are bytes.** Sente stores no history for them. What a worker did in a terminal is not in the event log.
 - **`hc update` changes herdr-core under Sente.** Run `sente probe terminals` after it.
+
+## Phase 3 results
+
+Checked on 2026-12-27 with the same versions as Phase 2, Git 2.52 and `gh` 2.83.2. A session's changes can be seen, committed, pushed and opened as a pull request, in the app and in the command line. The app notifies when an agent needs the user, and scripts can use `sente run`. The [final checks](phase-3-daily-use.md#results-of-part-b-so-far) list what was tested and how. Two points are open: the tests on GitHub have not run yet, and nobody has seen a real notification from macOS yet.
+
+What matters for later phases:
+
+- **Looking never disturbs.** Any number of clients can read a session's changes while its agent uses Git. A lead agent can follow its workers this way.
+- **A snapshot names what was seen.** A commit takes it and is refused if a chosen file has changed since. Whoever approves work, a person or a lead agent, approves exactly that state.
+- **One step at a time for each session.** A second commit, push or pull request is refused while one runs, so clients do not need to coordinate.
+- **`sente run` never answers for the user.** It ends with 3 when the agent needs an answer. A lead agent has to decide what happens then.
+- **An agent's own rules count in every mode.** With `Write` allowed in the user's Claude settings, a session that "asks before acting" does not ask before it writes. Do not rely on the mode alone for workers.
+- **Notifications come from the app,** so there are none after quitting.
 
 ## Open questions
 

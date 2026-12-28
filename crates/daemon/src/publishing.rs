@@ -93,13 +93,18 @@ impl WorkingTree<'_> {
         }
         self.check_known(snapshot)?;
         let files = self.files(snapshot, Since::LastCommit).await?;
-        let mut chosen = Vec::new();
+        let mut there = Vec::new();
+        let mut gone = Vec::new();
         for path in paths {
             let file = files.iter().find(|file| file.path == *path);
             let file = file.with_context(|| format!("{path} has no changes to commit"))?;
-            chosen.push(path.as_str());
-            if let ChangeKind::Renamed { from } = &file.kind {
-                chosen.push(from);
+            match &file.kind {
+                ChangeKind::Deleted => gone.push(path.as_str()),
+                ChangeKind::Renamed { from } => {
+                    there.push(path.as_str());
+                    gone.push(from);
+                }
+                ChangeKind::Added | ChangeKind::Changed => there.push(path),
             }
         }
 
@@ -109,8 +114,9 @@ impl WorkingTree<'_> {
             .await?
             .into_iter()
             .collect();
-        let changed: Vec<_> = chosen
+        let changed: Vec<_> = there
             .iter()
+            .chain(&gone)
             .filter(|path| differing.contains(**path))
             .copied()
             .collect();
@@ -123,15 +129,40 @@ impl WorkingTree<'_> {
             return Err(ApiError::new(ErrorCode::ChangedSince, message));
         }
 
+        // A file whose name belongs to a folder now goes away by itself when Git commits something
+        // in that folder. Git fails if it is asked to remove the file.
+        let mut chosen = there.clone();
+        for path in gone {
+            if !self.is_folder(path) {
+                chosen.push(path);
+            } else if !there.iter().any(|file| is_inside(file, path)) {
+                return Err(failed(format!(
+                    "{path} is a folder now, so the old file can only be committed together with \
+                     a file in that folder."
+                )));
+            }
+        }
+
         // Git commits a chosen file only if it knows it.
-        let new = self.unknown_files(&chosen).await?;
+        let known = self.known_files().await?;
+        let new = there.iter().filter(|path| !known.contains(**path));
+        let new: Vec<_> = new.copied().collect();
         self.with_paths(&["add", "--intent-to-add"], &new).await?;
         let commit = ["commit", "--quiet", "--only", "--message", message];
         if let Err(error) = self.with_paths(&commit, &chosen).await {
-            self.with_paths(&["reset", "--quiet"], &new).await?;
+            // Adding a file in a folder has also removed a file with the folder's name.
+            let replaced = known.iter().map(String::as_str);
+            let replaced = replaced.filter(|path| new.iter().any(|new| is_inside(new, path)));
+            let added = [new.clone(), replaced.collect()].concat();
+            self.with_paths(&["reset", "--quiet"], &added).await?;
             return Err(error.into());
         }
         self.list().await
+    }
+
+    fn is_folder(&self, path: &str) -> bool {
+        let metadata = self.root.join(path).symlink_metadata();
+        metadata.is_ok_and(|metadata| metadata.is_dir())
     }
 
     /// Asks the server about the branch, and `gh` about its pull requests.
@@ -237,7 +268,7 @@ impl WorkingTree<'_> {
         let on_server = format!("refs/heads/{branch}");
         let list = ["ls-remote", "--symref", "--", url, "HEAD", &on_server];
         let list = self.ask_server(&list, SERVER_LIMIT).await;
-        let list = list.map_err(|error| failed(hide_login(&format!("{error:#}"), url)))?;
+        let list = list.map_err(|error| failed(no_answer(&format!("{error:#}"), url)))?;
         let on_server = list
             .lines()
             .filter_map(|line| line.split_once('\t'))
@@ -405,15 +436,18 @@ impl WorkingTree<'_> {
         Ok(())
     }
 
-    /// The files that are not in Git's index.
-    async fn unknown_files<'p>(&self, paths: &[&'p str]) -> Result<Vec<&'p str>> {
+    /// The files in Git's index.
+    async fn known_files(&self) -> Result<HashSet<String>> {
         let mut command = self.git.command(&self.root, &[]);
         command.args(["ls-files", "-z"]);
         let known = run(command, SERVER_LIMIT, &[]).await?;
-        let known: HashSet<_> = known.split_terminator('\0').collect();
-        let is_unknown = |path: &&str| !known.contains(path) && self.root.join(path).exists();
-        Ok(paths.iter().copied().filter(is_unknown).collect())
+        Ok(known.split_terminator('\0').map(str::to_owned).collect())
     }
+}
+
+fn is_inside(file: &str, folder: &str) -> bool {
+    file.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Runs a program and returns what it printed. If it fails, that is the error.
@@ -459,6 +493,20 @@ fn without_login(url: &str) -> String {
     }
 }
 
+/// What Git says about a server can be hard to understand outside of a terminal.
+fn no_answer(message: &str, url: &str) -> String {
+    let address = without_login(url);
+    let needs_login = ["unable to get password from user", "could not read "];
+    if needs_login.iter().any(|said| message.contains(said)) {
+        return format!(
+            "Git has no login for {address}. Log in from a terminal first. For GitHub, `gh auth \
+             login` does that."
+        );
+    }
+    let message = hide_login(message, url);
+    format!("No usable answer from {address}: {message}")
+}
+
 fn hide_login(message: &str, url: &str) -> String {
     message.replace(url, &without_login(url))
 }
@@ -488,6 +536,23 @@ mod tests {
         let url = "https://me:secret@example.com/a";
         let message = format!("fatal: unable to access '{url}/': no network");
         assert!(!hide_login(&message, url).contains("secret"));
+    }
+
+    #[test]
+    fn a_server_without_an_answer_is_named() {
+        let url = "https://me:secret@example.com/a";
+        for message in [
+            "fatal: unable to get password from user",
+            "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
+        ] {
+            let said = no_answer(message, url);
+            assert!(said.starts_with("Git has no login for https://example.com/a."));
+        }
+        assert_eq!(
+            no_answer("this took longer than 60 s", url),
+            "No usable answer from https://example.com/a: this took longer than 60 s"
+        );
+        assert!(!no_answer(&format!("fatal: '{url}' is wrong"), url).contains("secret"));
     }
 
     #[test]
