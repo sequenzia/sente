@@ -30,7 +30,8 @@ use sente_daemon::location::Location;
 use tokio::time::{sleep, timeout};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_test-helper");
-const LIMIT: Duration = Duration::from_secs(15);
+/// Generous, because a busy computer can need a long time to start many programs.
+const LIMIT: Duration = Duration::from_secs(60);
 const BOTH: [Agent; 2] = [Agent::Claude, Agent::Codex];
 const COUNTING: &str = "one two three four five six seven eight nine ten eleven twelve thirteen \
                         fourteen fifteen sixteen seventeen eighteen nineteen twenty";
@@ -314,8 +315,16 @@ impl Viewer {
         self.ok(Request::OpenSession { session, after }).await;
     }
 
+    /// Also waits for the turn to start. Otherwise the next `until_state` could stop at a state
+    /// from before the prompt that this client has not read yet.
     async fn prompt(&mut self, session: &str) {
         self.ok(prompt(session)).await;
+        self.until("turn", |viewer| {
+            viewer.sessions.get(session).is_some_and(|info| {
+                !matches!(info.state, SessionState::Starting | SessionState::Idle)
+            })
+        })
+        .await;
     }
 
     async fn next(&mut self) {
@@ -937,6 +946,11 @@ async fn an_idle_agent_is_stopped_and_the_next_prompt_resumes_it() {
         let folder = world.repository(&format!("{agent:?}"), &script(agent, "stream"));
         let mut viewer = world.client("test").await;
         let id = viewer.chat(agent, &folder).await;
+        viewer
+            .until_entry("end", ended(TurnOutcome::Completed))
+            .await;
+        // On a slow computer, it can also have been idle before the prompt.
+        viewer.events.clear();
         let is_idle = |entry: &Entry| *entry == Entry::AgentStopped(StopReason::Idle);
         viewer.until_entry("the idle stop", is_idle).await;
         viewer
@@ -1109,14 +1123,14 @@ async fn ending_the_daemon_stops_every_agent() {
 
 #[tokio::test]
 async fn the_daemon_ends_by_itself_only_when_nobody_needs_it() {
-    let mut world = World::with(&[("TEST_LINGER", "500"), ("TEST_IDLE_LIMIT", "2000")]).await;
+    let mut world = World::with(&[("TEST_LINGER", "1500"), ("TEST_IDLE_LIMIT", "5000")]).await;
     let folder = world.repository("repo", &script(Agent::Claude, "stream"));
     let mut viewer = world.client("test").await;
     let id = viewer.chat(Agent::Claude, &folder).await;
     viewer.until_state(&id, SessionState::Idle).await;
     drop(viewer);
 
-    sleep(Duration::from_millis(1200)).await;
+    sleep(Duration::from_millis(3000)).await;
     let mut daemon = world.daemon.take().unwrap();
     assert!(
         daemon.try_wait().unwrap().is_none(),

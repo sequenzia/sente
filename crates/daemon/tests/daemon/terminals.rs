@@ -395,7 +395,7 @@ async fn ending_the_daemon_ends_terminals_only_if_the_user_wants_that() {
 
 #[tokio::test]
 async fn terminals_are_never_stopped_for_being_idle() {
-    let mut world = World::with(&[("TEST_LINGER", "200"), ("TEST_IDLE_LIMIT", "200")]).await;
+    let mut world = World::with(&[("TEST_LINGER", "1000"), ("TEST_IDLE_LIMIT", "200")]).await;
     let folder = world.repository("repo", "");
     let mut viewer = world.client("test").await;
     let id = viewer.start_terminal(Agent::Claude, &folder).await;
@@ -405,7 +405,7 @@ async fn terminals_are_never_stopped_for_being_idle() {
     drop(window);
     drop(viewer);
 
-    sleep(Duration::from_millis(1000)).await;
+    sleep(Duration::from_millis(2000)).await;
     let daemon = world.daemon.as_mut().unwrap();
     assert!(daemon.try_wait().unwrap().is_none(), "the daemon has ended");
     assert_eq!(programs_in(&folder), 1);
@@ -534,6 +534,31 @@ async fn moving_a_busy_chat_has_to_be_confirmed() {
     viewer.ok(move_it(true)).await;
     viewer.until_interface(&id, Interface::Terminal).await;
     assert_eq!(programs_in(&folder), 1);
+}
+
+#[tokio::test]
+async fn a_turn_is_cut_off_even_before_its_terminal_is_found_again() {
+    let mut world = World::new().await;
+    let folder = world.repository("repo", "");
+    let mut viewer = world.client("test").await;
+    let id = viewer.start_terminal(Agent::Claude, &folder).await;
+    let mut window = Window::open(&world, &id, screen(100, 30)).await.unwrap();
+    window.type_line("status state=working").await;
+    viewer.until_state(&id, SessionState::Working).await;
+    viewer.ok(shutdown(false, true)).await;
+    assert!(world.daemon.take().unwrap().wait().unwrap().success());
+
+    std::fs::write(world.folder.join("bin/hc-mode"), "late").unwrap();
+    world.start_daemon().await;
+    let mut viewer = world.client("test").await;
+    assert_eq!(viewer.sessions[&id].state, SessionState::Working);
+    viewer.ok(shutdown(true, false)).await;
+    assert!(world.daemon.take().unwrap().wait().unwrap().success());
+    assert_eq!(programs_in(&folder), 0);
+
+    world.start_daemon().await;
+    let viewer = world.client("test").await;
+    assert_eq!(viewer.sessions[&id].state, SessionState::Interrupted);
 }
 
 #[tokio::test]

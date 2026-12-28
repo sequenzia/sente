@@ -2,7 +2,7 @@
 
 ## Start here
 
-**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 is built and checked except for two points, see its [results](#phase-3-results) and [phase-3-daily-use.md](phase-3-daily-use.md).
+**The design is agreed, and Phases 0, 1 and 2 are done.** This file is the design reference. See the results of [Phase 0](#phase-0-results), [Phase 1](#phase-1-results) and [Phase 2](#phase-2-results). The details of Phase 1 are in [phase-1-daemon-chat-overview.md](phase-1-daemon-chat-overview.md). Those of Phase 2 are in [phase-2-terminals.md](phase-2-terminals.md). Phase 3 is built and checked except for real notifications, see its [results](#phase-3-results) and [phase-3-daily-use.md](phase-3-daily-use.md).
 
 Versions and behavior below were checked on 2026-12-19, and some again on 2026-12-22 where noted. Where they differ from the Phase 0 results, the results are newer. These tools change weekly, so recheck anything version-specific before relying on it.
 
@@ -453,7 +453,7 @@ What matters for later phases:
 
 ## Phase 3 results
 
-Checked on 2026-12-27 with the same versions as Phase 2, Git 2.52 and `gh` 2.83.2. A session's changes can be seen, committed, pushed and opened as a pull request, in the app and in the command line. The app notifies when an agent needs the user, and scripts can use `sente run`. The [final checks](phase-3-daily-use.md#results-of-part-b-so-far) list what was tested and how. Two points are open: the tests on GitHub have not run yet, and nobody has seen a real notification from macOS yet.
+Checked on 2026-12-27 with the same versions as Phase 2, Git 2.52 and `gh` 2.83.2. A session's changes can be seen, committed, pushed and opened as a pull request, in the app and in the command line. The app notifies when an agent needs the user, and scripts can use `sente run`. The [final checks](phase-3-daily-use.md#results-of-part-b-so-far) list what was tested and how. One point is open: nobody has seen a real notification from macOS yet.
 
 What matters for later phases:
 

@@ -289,7 +289,7 @@ async fn a_commit_and_a_turn_never_overlap() {
     add_hook(
         &folder,
         "pre-commit",
-        "touch .variables; while [ ! -e .release ]; do sleep 0.02; done",
+        "touch .variables; i=0; while [ ! -e .release ] && [ $((i += 1)) -lt 2000 ]; do sleep 0.02; done",
     );
     let mut viewer = world.client("test").await;
     let info = viewer

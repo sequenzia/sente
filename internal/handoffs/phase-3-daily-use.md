@@ -100,7 +100,7 @@ Built and checked on 2026-12-24 with Git 2.52, `gh` 2.83.2, and the installed Cl
 | Does the permission survive a rebuild? | Open |
 | How large a change can WebKit draw? | 20,000 lines at 60 frames a second, after 0.36 s. With `content-visibility: auto` also 60,000 lines, after 0.36 s |
 
-**Step 2, tests on GitHub:** written, and not run yet, because they need a pull request.
+**Step 2, tests on GitHub:** they ran for the first time in step 10.
 
 **Steps 3 to 5** work with stand-ins and a local folder as the remote. A real Claude and a real Codex each went from a prompt to a pushed branch from the command line. `sente run` ended with 3 when a real Claude asked a question. A session from the Phase 1 version shows its changes, and they can be committed. The whole way was also tried once against GitHub, in a private repository: one pull request was opened, a second try only showed it, and a commit on `main` was not pushed. The user did the same from the command line on 2026-12-27, with a real Claude, and it worked.
 
@@ -112,7 +112,7 @@ What we learned:
 - A killed Git leaves its lock behind, and one that is asked to stop removes it. After a time limit, Sente asks.
 - `git commit --only` takes exact files and leaves what the agent has staged. New files must be known to Git first (`git add --intent-to-add`), and Sente takes that back if the commit fails.
 - Sente refuses to push a new branch without commits of its own.
-- One test failed once under heavy load, with no answer after 15 seconds, and did not fail again in more than 25 runs. The cause is unknown. A failure like that now names the request.
+- One test failed once under heavy load, with no answer after 15 seconds. It was only slow, see step 10.
 
 ## Results of Part B so far
 
@@ -175,19 +175,23 @@ What we learned:
 | 8. One notification for each event | Passed in the Mac app with real agents, with a log in place of macOS |
 | 9. 20,000 changed lines | Passed in the Mac app: 60 frames a second, shown after 0.6 s |
 | 10. Sessions from Phases 1 and 2 | Passed with real sessions from both versions, also one in a terminal that ran on through the upgrade |
-| 11. The tests on GitHub fail when a test fails | Open, because it needs a pull request. The same commands pass in a fresh clone with an empty home folder, and stop at a failing test |
+| 11. The tests on GitHub fail when a test fails | Passed. A temporary pull request with a test that fails on purpose stopped at exactly that test. The same code without it passed on `main`, but failed once before that, see below |
 
 Found and fixed:
 
 - A commit failed if a file had become a folder with the same name. Git removes such a file by itself when something in the folder is committed, and fails if it is asked to. After any failed commit of this kind, the index had also lost the file.
 - A new symbolic link to something that does not exist could not be committed.
+- A session in a terminal showed "idle" instead of "interrupted" if the daemon was told to stop right after it had started, before it had found the terminal again. GitHub's slower Mac found this one.
+- Tests that depended on speed. One read a state from before its prompt, two gave the daemon less than a second to live, and the limit for an answer was too short for a busy computer.
 - Without a login, Git only said "unable to get password from user". Sente now says what to do, and names the server that did not answer.
 
 What we learned:
 
 - **An agent's own rules count in every mode.** If the user's Claude settings allow `Write` or `Bash` in general, a session that "asks before acting" does not ask for them. Checks that need an approval put `permissions.ask` into the settings of the throwaway repository.
+- **The state "idle" does not mean that a turn is over.** A client reads a queue of changes, so it can still meet the one from before its prompt.
+- `taskpolicy -b` runs a test program on the slow cores only. With `--test-threads 3`, it comes close to GitHub's Mac.
 
-Still open: check 11, a real notification with a click on it, and whether its permission survives a rebuild.
+Still open: a real notification with a click on it, and whether its permission survives a rebuild.
 
 ## Checks
 

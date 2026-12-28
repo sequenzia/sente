@@ -4,6 +4,7 @@
 //! - `broken`: does not start.
 //! - `old`: does not know everything that Sente needs.
 //! - `slow`: takes a second to answer after starting a program.
+//! - `late`: takes a second to say which terminals it has.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -242,7 +243,11 @@ fn answer_call(shared: &Arc<Mutex<Core>>, frames: &Frames, call: &Value) {
         }),
     };
     after.insert(0, frame(0, DATA, answer.to_string().as_bytes()));
-    let is_late = call["method"] == "terminal.run" && mode().contains("slow");
+    let is_late = match call["method"].as_str() {
+        Some("terminal.run") => mode().contains("slow"),
+        Some("terminal.list") => mode().contains("late"),
+        _ => false,
+    };
     let frames = frames.clone();
     let send = move || after.into_iter().for_each(|frame| drop(frames.send(frame)));
     if is_late {
