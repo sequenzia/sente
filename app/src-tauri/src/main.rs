@@ -65,9 +65,19 @@ fn listen_for_quit(asked: Channel<()>, listener: State<'_, QuitListener>) {
 
 #[tauri::command]
 fn show_window(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    mac::unhide();
     window
         .unminimize()
         .and_then(|()| window.set_focus())
+        .map_err(|error| error.to_string())
+}
+
+/// Shows on the app's icon how many sessions wait for the user.
+#[tauri::command]
+fn show_waiting(count: i64, window: WebviewWindow) -> Result<(), String> {
+    window
+        .set_badge_count((count > 0).then_some(count))
         .map_err(|error| error.to_string())
 }
 
@@ -120,7 +130,8 @@ fn links() -> TauriPlugin<Wry> {
             let dev_url = &webview.config().build.dev_url;
             let is_ui = is_ui(url, dev_url.as_ref().filter(|_| tauri::is_dev()));
             if !is_ui && matches!(url.scheme(), "http" | "https") {
-                tauri::async_runtime::spawn(open_in_browser(url.clone()));
+                let url = url.clone();
+                tauri::async_runtime::spawn(async move { open_address(&url).await });
             }
             is_ui
         })
@@ -137,7 +148,8 @@ fn is_ui(url: &Url, dev_url: Option<&Url>) -> bool {
     is_own && matches!(url.path(), "" | "/")
 }
 
-async fn open_in_browser(url: Url) {
+/// A web page opens in the user's browser.
+async fn open_address(url: &Url) {
     let mut command = if cfg!(windows) {
         let mut command = Command::new("rundll32");
         command.arg("url.dll,FileProtocolHandler");
@@ -161,9 +173,20 @@ fn main() {
             send,
             listen_for_quit,
             show_window,
+            show_waiting,
             quit,
             #[cfg(target_os = "macos")]
             mac::copy,
+            #[cfg(target_os = "macos")]
+            mac::notifications::notification_permission,
+            #[cfg(target_os = "macos")]
+            mac::notifications::notify,
+            #[cfg(target_os = "macos")]
+            mac::notifications::withdraw_notification,
+            #[cfg(target_os = "macos")]
+            mac::notifications::listen_for_clicks,
+            #[cfg(target_os = "macos")]
+            mac::notifications::open_notification_settings,
             terminal::open_terminal,
             terminal::send_to_terminal,
             terminal::close_terminal

@@ -1,9 +1,15 @@
 //! What Mac users expect: closing the window keeps the app in the Dock, quitting asks first if
-//! agents are at work, and a held key repeats as in other terminals.
+//! agents are at work, a held key repeats as in other terminals, and notifications tell what happens
+//! while the user is somewhere else.
+
+pub mod notifications;
 
 use std::process::Stdio;
 
 use anyhow::{Context, Result, ensure};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSUserDefaults, ns_string};
 use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Builder, Manager, Window, WindowEvent, Wry};
@@ -24,6 +30,10 @@ pub fn set_up(builder: Builder<Wry>) -> Builder<Wry> {
             }
         })
         .on_window_event(hide_instead_of_closing)
+        .setup(|app| {
+            notifications::set_up(app.handle());
+            Ok(())
+        })
 }
 
 fn press_and_hold() -> &'static NSString {
@@ -84,6 +94,16 @@ async fn pass_to(program: &str, text: &str) -> Result<()> {
     let status = child.wait().await?;
     ensure!(status.success(), "{status}");
     Ok(())
+}
+
+/// Brings the app back and to the front if it is hidden. Its window cannot get the focus before.
+/// Must run on the main thread.
+pub fn unhide() {
+    // SAFETY: both methods exist, with these types.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&app, unhide: None::<&AnyObject>];
+    }
 }
 
 /// Hides the app and not only its window, so that switching to the app brings it back. The page

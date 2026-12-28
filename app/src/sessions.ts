@@ -63,6 +63,12 @@ export function inOrder(
   return [...sessions].sort((a, b) => rank(a) - rank(b) || time(b) - time(a));
 }
 
+/** Whether an agent that is idle now has finished a turn. One that has only started has not. */
+export function hasFinished(before: SessionInfo | undefined): boolean {
+  const type = before?.state.type;
+  return type === "working" || type === "needs_you";
+}
+
 /** Adds the sessions that have finished a turn, and drops those that are at work again. */
 export function withNewReplies(
   unread: ReadonlySet<string>,
@@ -70,12 +76,9 @@ export function withNewReplies(
   after: readonly SessionInfo[],
   open: string | undefined,
 ): ReadonlySet<string> {
-  const states = new Map(before.map(({ id, state }) => [id, state.type]));
-  const hasNew = ({ id, state }: SessionInfo) => {
-    const earlier = states.get(id);
-    const hasFinished = earlier === "working" || earlier === "needs_you";
-    return state.type === "idle" && id !== open && (hasFinished || unread.has(id));
-  };
+  const earlier = new Map(before.map((session) => [session.id, session]));
+  const hasNew = ({ id, state }: SessionInfo) =>
+    state.type === "idle" && id !== open && (hasFinished(earlier.get(id)) || unread.has(id));
   const next = after.filter(hasNew).map(({ id }) => id);
   const isSame = next.length === unread.size && next.every((id) => unread.has(id));
   return isSame ? unread : new Set(next);

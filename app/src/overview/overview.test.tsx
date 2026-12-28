@@ -112,3 +112,20 @@ test("usage from before the last reset is left out", () => {
   const shown = text(renderToStaticMarkup(<PlanUsage usage={[{ agent: "codex", usage }]} />));
   expect(shown).toBe("Plan used Codex 7 days 42% Codex 30 days 100%");
 });
+
+test("it says so if the system blocks notifications", () => {
+  const shown = (onAllow?: () => void) =>
+    text(
+      renderToStaticMarkup(
+        <Overview
+          sessions={[session()]}
+          unread={new Set()}
+          onOpen={() => {}}
+          request={() => new Promise(() => {})}
+          onAllow={onAllow}
+        />,
+      ),
+    );
+  expect(shown(() => {})).toContain("Notifications are off");
+  expect(shown()).not.toContain("Notifications");
+});

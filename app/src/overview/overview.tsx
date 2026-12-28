@@ -1,3 +1,4 @@
+import { Button } from "../button";
 import type { Reply, Request, SessionInfo } from "../daemon/api";
 import { cardKey } from "../requests/cards";
 import { RequestCard } from "../requests/request-card";
@@ -12,9 +13,11 @@ interface Props {
   unread: ReadonlySet<string>;
   onOpen(session: string): void;
   request(request: Request): Promise<Reply>;
+  /** Left out unless the system blocks notifications. Opens its settings. */
+  onAllow?(): void;
 }
 
-export function Overview({ sessions, unread, onOpen, request }: Props) {
+export function Overview({ sessions, unread, onOpen, request, onAllow }: Props) {
   const { cards, area } = useCards(sessions);
   const onCards = new Set(cards.map(({ session }) => session.id));
   const others = inOrder(sessions, unread).filter(({ id }) => !onCards.has(id));
@@ -57,6 +60,14 @@ export function Overview({ sessions, unread, onOpen, request }: Props) {
           </div>
         )}
         {others.length > 0 && <SessionTable sessions={others} unread={unread} onOpen={onOpen} />}
+        {onAllow && sessions.length > 0 && (
+          <p className="flex flex-wrap gap-x-2 text-[13px] text-soft">
+            Notifications are off, so Sente can't tell you when an agent needs you.
+            <Button look="quiet" onClick={onAllow}>
+              Open System Settings
+            </Button>
+          </p>
+        )}
       </div>
     </main>
   );

@@ -12,11 +12,14 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+block2 = "0.6"
 clap = { version = "4", features = ["derive"] }
 claude-codes = "=2.1.355"
 codex-codes = "=0.169.44"
 libc = "0.2"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 rusqlite = { version = "0.44", features = ["fallible_uint"] }
 sente-core = { path = "crates/core" }
 sente-daemon = { path = "crates/daemon" }

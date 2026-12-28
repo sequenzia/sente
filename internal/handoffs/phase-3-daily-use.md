@@ -145,6 +145,22 @@ What we learned:
 - React hears that the pointer left an area only from the element under the pointer. The check mark was a `::before` that disappeared under the pointer, so the list stayed held and showed the old state after a commit.
 - Text has different heights in Chrome and WebKit. Rows that are not always drawn need a fixed height.
 
+The user tried it on 2026-12-27.
+
+**Step 9, notifications and the number on the Dock icon,** built on 2026-12-27. Checked in the Mac app with stand-in agents, and with a log in place of macOS. A real notification and a click on it are still to be tried:
+
+- Sente notifies when an agent needs the user, finishes, fails, reaches the usage limit or is interrupted. Each session has at most one notification. It goes away when the user looks at the session, or when its state changes.
+- Someone who has the overview in front is looking at every session, so nothing appears then.
+- macOS asks the user once, when the first agent is at work. If notifications are off, the overview says so and opens the right page in System Settings.
+- The Dock icon shows how many sessions need the user.
+- A notification arrives 13 ms after the event, also when the app has been hidden for a while.
+- 24 deliberate mistakes were put into copies of the UI code. The tests notice all but one, which only makes it slower.
+
+What we learned:
+
+- Setting the focus does nothing while the app is hidden, for example after closing its window. Bringing it back needs `unhide:`, which also makes it active.
+- macOS ends a program without a bundle that asks for the notification center.
+
 ## Checks
 
 For each one, first show that the check can fail.

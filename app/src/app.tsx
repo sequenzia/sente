@@ -5,6 +5,8 @@ import { SessionList } from "./chat/session-list";
 import type { Request } from "./daemon/api";
 import type { Daemon, Status } from "./daemon/connection";
 import { NewSession } from "./new-session/new-session";
+import type { Notifications } from "./notifications/notifier";
+import { useNotifications } from "./notifications/use-notifications";
 import { Overview } from "./overview/overview";
 import { PlanUsage } from "./plan-usage";
 import { Quit } from "./quit/quit";
@@ -15,7 +17,7 @@ import { nextScreen } from "./terminal/terminal-view";
 
 interface Props {
   daemon: Daemon;
-  shell: Quitting & Terminals;
+  shell: Quitting & Terminals & Notifications;
 }
 
 export function App({ daemon, shell }: Props) {
@@ -29,6 +31,7 @@ export function App({ daemon, shell }: Props) {
   const request = useCallback((request: Request) => daemon.request(request), [daemon]);
   const onOpen = useCallback((session: string | null) => daemon.open(session), [daemon]);
   const area = useRef<HTMLDivElement>(null);
+  const permission = useNotifications(daemon, shell);
   const screen = () => nextScreen(area.current ?? document.body);
   const isEmpty = sessions.length === 0;
   const open = chat && sessions.find(({ id }) => id === chat.session);
@@ -81,7 +84,13 @@ export function App({ daemon, shell }: Props) {
               />
             </>
           ) : (
-            <Overview sessions={sessions} unread={unread} onOpen={onOpen} request={request} />
+            <Overview
+              sessions={sessions}
+              unread={unread}
+              onOpen={onOpen}
+              request={request}
+              onAllow={permission === "off" ? shell.openNotificationSettings : undefined}
+            />
           )}
         </div>
       )}

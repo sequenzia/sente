@@ -2,12 +2,13 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Shell, Update } from "./daemon/connection";
+import type { Notifications } from "./notifications/notifier";
 import type { Quitting } from "./quit/quitting";
 import type { TerminalInput, Terminals, TerminalUpdate } from "./terminal/link";
 
 let lastTerminal = 0;
 
-export const shell: Shell & Quitting & Terminals = {
+export const shell: Shell & Quitting & Terminals & Notifications = {
   async connect(onUpdate) {
     const updates = new Channel<Update>();
     updates.onmessage = onUpdate;
@@ -26,6 +27,29 @@ export const shell: Shell & Quitting & Terminals = {
   },
   async quit() {
     await invoke("quit");
+  },
+  permission() {
+    return invoke("notification_permission", { ask: false });
+  },
+  askToNotify() {
+    return invoke("notification_permission", { ask: true });
+  },
+  notify(notice) {
+    void invoke("notify", { ...notice });
+  },
+  withdraw(session) {
+    void invoke("withdraw_notification", { session });
+  },
+  onNoticeClick(listener) {
+    const clicks = new Channel<string>();
+    clicks.onmessage = listener;
+    void invoke("listen_for_clicks", { clicks });
+  },
+  openNotificationSettings() {
+    void invoke("open_notification_settings");
+  },
+  showWaiting(count) {
+    void invoke("show_waiting", { count });
   },
   copy(text) {
     void invoke("copy", { text });
