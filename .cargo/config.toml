@@ -1,0 +1,4 @@
+[env]
+# `cargo test` writes the daemon protocol's types here for the UI.
+TS_RS_EXPORT_DIR = { value = "app/src/daemon", relative = true }
+TS_RS_LARGE_INT = "number"

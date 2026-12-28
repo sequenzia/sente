@@ -1,6 +1,6 @@
 # Phase 0: prove the connections
 
-Written 2026-12-22. No code exists yet.
+Written 2026-12-22. **Built the same day.** The results are in [sente-agent-control-plane.md](sente-agent-control-plane.md#phase-0-results). The rest of this file is the original plan and is kept for reference.
 
 ## Start here
 
