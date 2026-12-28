@@ -309,11 +309,11 @@ impl SessionTask {
         let Some(terminal) = self.terminal.take() else {
             return Ok(());
         };
-        let was_busy = self.starting
-            || matches!(
-                terminal.state(),
-                Some(SessionState::Working | SessionState::NeedsYou)
-            );
+        // Until a new daemon has found the terminal again, only the stored state is known.
+        let state = terminal.state();
+        let state = state.as_ref().unwrap_or(&self.record.info.state);
+        let was_busy =
+            self.starting || matches!(state, SessionState::Working | SessionState::NeedsYou);
         self.hub.terminals.end(&self.record.info.id).await?;
         if let Some(mut program) = terminal.program {
             let deadline = Instant::now() + EXIT_LIMIT;

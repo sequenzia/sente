@@ -45,7 +45,7 @@ cargo clippy -p sente-app                       # also: cargo test -p sente-app.
 
 `probe` and `chat` run real agents and spend the user's plan usage. They are not part of `cargo test`. Probes delete their own sessions from Codex's history when they end (`codex_history.rs`). After changing an adapter, run the probe for that agent. After changing `herdr.rs`, or after `hc update`, run `probe terminals`.
 
-Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents, the real `hc` or the real `gh`. `test-helper/core.rs` stands in for herdr-core. Remotes in tests are local folders. `.github/workflows/test.yml` runs all tests on a Mac and the compile check on Windows, for every pull request.
+Set `SENTE_DATA_DIR` to a scratch folder to try the daemon without touching the user's own sessions. The daemon's tests do this, and play recordings through `crates/daemon/test-helper`. They must never be able to find the real agents, the real `hc` or the real `gh`. `test-helper/core.rs` stands in for herdr-core. Remotes in tests are local folders. `.github/workflows/test.yml` runs all tests on a Mac and the compile check on Windows, for every pull request. That Mac is slow, so a test must not depend on speed. To try that here, run the test program from `target/debug/deps` with `taskpolicy -b` and `--test-threads 3`.
 
 `cargo test` also writes `app/src/daemon/api.ts` from the Rust types in `crates/core/src/api.rs`. Commit both together. Don't run `pnpm tsc` at the same time, because the file is incomplete for a moment.
 
