@@ -141,7 +141,7 @@ pub async fn open_pull_request(
     let new = NewPullRequest {
         title: options
             .title
-            .or_else(|| session.title.clone())
+            .or_else(|| default_title(session.title.as_deref(), &changes))
             .context("This session has no title yet, so add --title.")?,
         body: options.body.unwrap_or_else(|| list_commits(&changes)),
         draft: options.draft,
@@ -212,7 +212,15 @@ async fn request(client: &mut Client, request: Request) -> Result<Reply> {
     }
 }
 
-/// The text of a pull request with several commits. A single one says the same as the title.
+/// The title of a pull request. The title of a session can be cut off, so a commit's is better.
+fn default_title(session: Option<&str>, changes: &Changes) -> Option<String> {
+    match &changes.commits[..] {
+        [only] => Some(only.title.clone()),
+        _ => session.map(str::to_owned),
+    }
+}
+
+/// The text of a pull request with several commits. The title of a single one is the title already.
 fn list_commits(changes: &Changes) -> String {
     if changes.commits.len() < 2 {
         return String::new();
@@ -336,7 +344,9 @@ mod tests {
             problems: Vec::new(),
         };
         assert_eq!(list_commits(&changes), "- First\n- Second");
+        assert_eq!(default_title(Some("A…"), &changes).unwrap(), "A…");
         changes.commits.pop();
         assert_eq!(list_commits(&changes), "");
+        assert_eq!(default_title(Some("A…"), &changes).unwrap(), "Second");
     }
 }

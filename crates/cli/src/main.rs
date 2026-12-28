@@ -104,7 +104,7 @@ enum Command {
     #[command(visible_alias = "pr")]
     PullRequest {
         session: String,
-        /// The session's title if missing.
+        /// If missing, the title of its only commit, or the session's title.
         #[arg(long, short)]
         title: Option<String>,
         /// The titles of its commits if missing.

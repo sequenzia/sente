@@ -96,13 +96,13 @@ Built and checked on 2026-12-24 with Git 2.52, `gh` 2.83.2, and the installed Cl
 
 | Question | Result |
 |---|---|
-| Does macOS allow notifications from an app without a certificate? | It accepts the app and shows its question, but not for an app in a temporary folder. A notification and a click on it are still to be tried |
+| Does macOS allow notifications from an app without a certificate? | It accepts the app and shows its question, but not for an app in a temporary folder. The first question ended without an answer after 10 minutes. On 2026-12-27 macOS had the app as not allowed and did not ask again, so Sente must say so and point to System Settings. A notification and a click on it are still to be tried |
 | Does the permission survive a rebuild? | Open |
 | How large a change can WebKit draw? | 20,000 lines at 60 frames a second, after 0.36 s. With `content-visibility: auto` also 60,000 lines, after 0.36 s |
 
 **Step 2, tests on GitHub:** written, and not run yet, because they need a pull request.
 
-**Steps 3 to 5** work with stand-ins and a local folder as the remote. A real Claude and a real Codex each went from a prompt to a pushed branch from the command line. `sente run` ended with 3 when a real Claude asked a question. A session from the Phase 1 version shows its changes, and they can be committed. Pull requests were tested only with a stand-in for `gh`, and the reading calls also against GitHub.
+**Steps 3 to 5** work with stand-ins and a local folder as the remote. A real Claude and a real Codex each went from a prompt to a pushed branch from the command line. `sente run` ended with 3 when a real Claude asked a question. A session from the Phase 1 version shows its changes, and they can be committed. The whole way was also tried once against GitHub, in a private repository: one pull request was opened, a second try only showed it, and a commit on `main` was not pushed. The user did the same from the command line on 2026-12-27, with a real Claude, and it worked.
 
 35 deliberate mistakes were put into a copy of the code to see whether the tests notice. They found gaps in the tests, which are closed now. One mistake stays unnoticed: showing the password from a remote's address, because Git already hides it in its messages.
 
