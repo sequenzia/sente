@@ -133,6 +133,11 @@ mod tests {
     }
 
     #[test]
+    fn fails_on_purpose() {
+        assert_eq!(1, 2);
+    }
+
+    #[test]
     fn removes_the_parent_session_but_keeps_user_settings() {
         let inherited = names(&[
             "PATH",
