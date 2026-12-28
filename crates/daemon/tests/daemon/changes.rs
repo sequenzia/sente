@@ -208,13 +208,49 @@ async fn a_client_keeps_seeing_the_state_it_asked_for() {
     let unknown = show(&id, &first, Since::Start, "other.txt");
     assert_eq!(viewer.refused(unknown).await, ErrorCode::Failed);
     // Only the last few are kept, so that they do not fill the disk.
-    for _ in 0..4 {
+    for number in 0..4 {
+        write(&root, "notes.txt", number.to_string());
         viewer.changes(&id).await;
     }
     let old = show(&id, &first, Since::Start, "notes.txt");
     assert_eq!(viewer.refused(old).await, ErrorCode::ChangedSince);
     let kept = std::fs::read_dir(world.folder.join("data/changes").join(&id)).unwrap();
-    assert_eq!(kept.count(), 8, "each one is a folder and an index");
+    assert_eq!(kept.count(), 8, "each one is a folder and its name");
+}
+
+#[tokio::test]
+async fn a_state_keeps_its_name_until_something_changes() {
+    let world = World::new().await;
+    let folder = world.repository("repo", "");
+    let mut viewer = world.client("test").await;
+    let (id, root) = in_worktree(&mut viewer, &folder).await;
+    write(&root, "new.txt", "1\n");
+    let first = viewer.changes(&id).await;
+    write(&root, "new.txt", "2\n");
+    let second = viewer.changes(&id).await;
+    assert_ne!(first.snapshot, second.snapshot);
+
+    // Someone who watches looks many times. That must not push out what others still look at.
+    for _ in 0..6 {
+        assert_eq!(viewer.changes(&id).await, second);
+    }
+    for (state, line) in [(&first, "+1"), (&second, "+2")] {
+        let change = viewer.change(&id, state, "new.txt").await;
+        assert!(matches!(change, Change::Text { patch } if patch.contains(line)));
+    }
+
+    // Several windows often look at the same time.
+    let mut other = world.client("test").await;
+    for count in 3..9 {
+        write(&root, "new.txt", format!("{count}\n"));
+        let (one, two) = tokio::join!(viewer.changes(&id), other.changes(&id));
+        assert_eq!(one.snapshot, two.snapshot);
+    }
+
+    // The files are the same after a commit, but what is not committed is not.
+    let last = viewer.changes(&id).await;
+    commit(&root, "Count");
+    assert_ne!(viewer.changes(&id).await.snapshot, last.snapshot);
 }
 
 #[tokio::test]

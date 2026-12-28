@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -89,6 +90,15 @@ impl FromStr for Snapshot {
 }
 
 impl Snapshot {
+    fn is_same_state(&self, other: &Self) -> bool {
+        let number = self.number;
+        *self
+            == Self {
+                number,
+                ..other.clone()
+            }
+    }
+
     /// Whether nothing was committed in between.
     pub fn has_same_commit(&self, other: &Self) -> bool {
         self.last_commit == other.last_commit
@@ -105,6 +115,7 @@ impl Snapshot {
 impl WorkingTree<'_> {
     pub async fn list(&self) -> Result<Changes, ApiError> {
         let (snapshot, problems) = self.take_snapshot().await?;
+        let snapshot = self.name(snapshot)?;
         let (branch, commits, since_start, uncommitted) = tokio::try_join!(
             self.branch(),
             self.commits(&snapshot),
@@ -186,7 +197,7 @@ impl WorkingTree<'_> {
             std::fs::copy(index, &own_index).context("could not copy Git's index")?;
         }
         let mut variables = reading(&own_objects, objects.into());
-        variables.push(("GIT_INDEX_FILE", own_index.into()));
+        variables.push(("GIT_INDEX_FILE", own_index.clone().into()));
 
         // The user's hooks are for changes of their own index. There are none in this folder.
         let no_hooks = format!("core.hooksPath={}", own_objects.display());
@@ -215,6 +226,7 @@ impl WorkingTree<'_> {
         };
 
         let files = self.read(&variables, &["write-tree"]).await?;
+        std::fs::remove_file(&own_index).context("could not remove the copy of Git's index")?;
         let last_commit = self.git.start(&self.root).await?;
         let snapshot = Snapshot {
             number,
@@ -223,6 +235,25 @@ impl WorkingTree<'_> {
             files: files.trim_end().to_owned(),
         };
         Ok((snapshot, problems))
+    }
+
+    /// Returns the last snapshot instead if it is of the same state, so that clients can tell, and
+    /// looking often does not push out older ones.
+    fn name(&self, snapshot: Snapshot) -> Result<Snapshot> {
+        // Two clients can look at the same time.
+        static NAMING: Mutex<()> = Mutex::new(());
+        let _naming = NAMING.lock().unwrap();
+
+        let state = |number| self.objects(number).with_extension("state");
+        let read = |number| std::fs::read_to_string(state(number)).ok()?.parse().ok();
+        let named = self.numbers().into_iter().filter_map(read);
+        let last = named.max_by_key(|last: &Snapshot| last.number);
+        if let Some(last) = last.filter(|last| last.is_same_state(&snapshot)) {
+            self.forget(snapshot.number);
+            return Ok(last);
+        }
+        std::fs::write(state(snapshot.number), snapshot.to_string())?;
+        Ok(snapshot)
     }
 
     /// Files that differ between two states. Renamed ones count as deleted and added.
@@ -438,20 +469,30 @@ impl WorkingTree<'_> {
         Ok(number)
     }
 
-    fn forget_old_snapshots(&self) {
+    fn numbers(&self) -> Vec<u64> {
         let Ok(entries) = std::fs::read_dir(&self.folder) else {
-            return;
+            return Vec::new();
         };
-        let mut numbers: Vec<u64> = entries
+        entries
             .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-            .collect();
+            .collect()
+    }
+
+    fn forget_old_snapshots(&self) {
+        let mut numbers = self.numbers();
         numbers.sort_unstable();
         numbers.truncate(numbers.len().saturating_sub(KEPT));
         for number in numbers {
-            let objects = self.objects(number);
-            std::fs::remove_file(objects.with_extension("index")).ok();
-            std::fs::remove_dir_all(objects).ok();
+            self.forget(number);
         }
+    }
+
+    fn forget(&self, number: u64) {
+        let objects = self.objects(number);
+        for extension in ["index", "state"] {
+            std::fs::remove_file(objects.with_extension(extension)).ok();
+        }
+        std::fs::remove_dir_all(objects).ok();
     }
 }
 

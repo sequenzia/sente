@@ -114,6 +114,22 @@ What we learned:
 - Sente refuses to push a new branch without commits of its own.
 - One test failed once under heavy load, with no answer after 15 seconds, and did not fail again in more than 25 runs. The cause is unknown. A failure like that now names the request.
 
+## Results of Part B so far
+
+**Step 6, mock-up:** the user chose version A on 2026-12-27: the changes take the place of the chat, with the files on the left and one file on the right.
+
+**Step 7, the changes view,** built on 2026-12-27 and checked in Chrome and WebKit with stand-in agents:
+
+- The session's header switches between "Chat" or "Terminal" and "Changes". These switches replace the buttons "Read the chat" and "Back to the terminal". The chat keeps its place while it is hidden.
+- The list is read when a session opens, when its state changes, when the window gets the focus, and every 3 seconds while the changes are shown and the agent works. It stays as it is while the pointer is on it.
+- A list of 5,003 files appears after 0.3 s. A file with 20,000 changed lines appears after 0.7 s and one with 50,000 after 1.6 s, and both scroll at 60 frames a second.
+- 28 deliberate mistakes were put into copies of the UI code. The tests notice all of them, one only after a test was added.
+
+What we learned:
+
+- Clients that look often need to know whether anything has changed. The daemon now gives the same state of the files the same snapshot name, also when two clients ask at the same time.
+- With `content-visibility: auto`, the page guesses the height of what it has not drawn. A guess of one row per line was wrong for wrapped lines, and the page jumped by up to 2,000 pixels while scrolling. The view now counts the rows from the measured width.
+
 ## Checks
 
 For each one, first show that the check can fail.

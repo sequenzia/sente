@@ -12,9 +12,7 @@ const markup = (info: SessionInfo, ...entries: Entry[]) =>
       session={info}
       chat={{ session: info.id, log: add(EMPTY, numbered(entries)), problem: null }}
       drafts={new Map([["a", "Half a message"]])}
-      screen={() => ({ size: { columns: 100, rows: 30 }, colors: null })}
       request={() => new Promise(() => {})}
-      onTerminal={() => {}}
     />,
   );
 
@@ -136,9 +134,7 @@ test("a chat that has moved to the terminal can be read, but takes no messages",
     data: { text: "Hello", from: { client: "app", acts_for: "person" } },
   });
   expect(text(html)).toContain("Hello");
-  expect(text(html)).toContain("Back to the terminal");
   expect(html).not.toContain("<textarea");
-  expect(text(markup(session()))).toContain("Open in terminal");
 });
 
 test("moving a chat says what it ends", () => {

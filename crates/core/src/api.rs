@@ -478,7 +478,8 @@ pub struct Worktree {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "api.ts")]
 pub struct Changes {
-    /// Names exactly this state of the files. Older ones are forgotten after a while.
+    /// Names exactly this state of the files, and stays the same until something changes. Older
+    /// ones are forgotten after a while.
     pub snapshot: String,
     /// Missing if no branch is checked out.
     pub branch: Option<String>,

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "./button";
-import { Chat } from "./chat/chat";
 import { SessionList } from "./chat/session-list";
 import type { Request } from "./daemon/api";
 import type { Daemon, Status } from "./daemon/connection";
@@ -9,8 +8,9 @@ import { Overview } from "./overview/overview";
 import { PlanUsage } from "./plan-usage";
 import { Quit } from "./quit/quit";
 import type { Quitting } from "./quit/quitting";
+import { SessionView } from "./session-view";
 import type { Terminals } from "./terminal/link";
-import { nextScreen, TerminalView } from "./terminal/terminal-view";
+import { nextScreen } from "./terminal/terminal-view";
 
 interface Props {
   daemon: Daemon;
@@ -25,20 +25,11 @@ export function App({ daemon, shell }: Props) {
   const [drafts] = useState(() => new Map<string, string>());
   const [isNew, setNew] = useState(false);
   const request = useCallback((request: Request) => daemon.request(request), [daemon]);
-  // Whether the chat from before is shown instead of the terminal.
-  const [isReading, setReading] = useState(false);
-  const onOpen = useCallback(
-    (session: string | null) => {
-      setReading(false);
-      daemon.open(session);
-    },
-    [daemon],
-  );
+  const onOpen = useCallback((session: string | null) => daemon.open(session), [daemon]);
   const area = useRef<HTMLDivElement>(null);
   const screen = () => nextScreen(area.current ?? document.body);
   const isEmpty = sessions.length === 0;
   const open = chat && sessions.find(({ id }) => id === chat.session);
-  const hasChat = chat?.log.items.some(({ type }) => type !== "note");
 
   // In a terminal, every key without Command goes to the agent, also Tab.
   useEffect(() => {
@@ -75,26 +66,16 @@ export function App({ daemon, shell }: Props) {
           {open ? (
             <>
               <SessionList sessions={sessions} unread={unread} current={open.id} onOpen={onOpen} />
-              {open.interface === "terminal" && !isReading ? (
-                <TerminalView
-                  key={open.id}
-                  session={open}
-                  terminals={shell}
-                  isConnected={status.type === "connected"}
-                  request={request}
-                  onChat={hasChat ? () => setReading(true) : undefined}
-                />
-              ) : (
-                <Chat
-                  key={open.id}
-                  session={open}
-                  chat={chat}
-                  drafts={drafts}
-                  screen={screen}
-                  request={request}
-                  onTerminal={() => setReading(false)}
-                />
-              )}
+              <SessionView
+                key={open.id}
+                session={open}
+                chat={chat}
+                drafts={drafts}
+                terminals={shell}
+                isConnected={status.type === "connected"}
+                screen={screen}
+                request={request}
+              />
             </>
           ) : (
             <Overview sessions={sessions} unread={unread} onOpen={onOpen} request={request} />

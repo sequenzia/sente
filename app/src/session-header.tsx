@@ -5,11 +5,11 @@ import { StateMark } from "./state-mark";
 
 interface Props {
   session: SessionInfo;
-  /** Buttons at the end. */
-  children?: ReactNode;
+  /** What can be done with it. */
+  children: ReactNode;
 }
 
-/** What an open session is about, above its chat or terminal. */
+/** What an open session is about, above everything else about it. */
 export function SessionHeader({ session, children }: Props) {
   const { agent, model, mode } = session;
   return (
@@ -27,7 +27,7 @@ export function SessionHeader({ session, children }: Props) {
           <span>{modeName(mode)}</span>
         </div>
       </div>
-      {children && <div className="flex-none">{children}</div>}
+      <div className="flex flex-none items-center gap-3">{children}</div>
     </div>
   );
 }

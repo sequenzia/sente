@@ -1,33 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { Button } from "../button";
-import type { Reply, Request, Screen, SessionInfo } from "../daemon/api";
+import type { Reply, Request, SessionInfo } from "../daemon/api";
 import type { Chat as OpenChat } from "../daemon/connection";
 import { cardKey } from "../requests/cards";
 import { RequestCard } from "../requests/request-card";
 import { useCards } from "../requests/use-cards";
-import { SessionHeader } from "../session-header";
 import { ChatLog } from "./chat-log";
 import { Composer } from "./composer";
-import { MoveDialog } from "./move-dialog";
 import { useScroll } from "./use-scroll";
 
 interface Props {
   session: SessionInfo;
   chat: OpenChat;
   drafts: Map<string, string>;
-  /** What the agent should know about its terminal, in case the chat moves there. */
-  screen(): Screen;
   request(request: Request): Promise<Reply>;
-  /** Shows the terminal of a chat that has moved. */
-  onTerminal(): void;
 }
 
-/** One session's chat. After it has moved to the terminal, it can only be read. Give it the session's ID as its key, because it keeps state about it. */
-export function Chat({ session, chat, drafts, screen, request, onTerminal }: Props) {
+/** One session's chat. After it has moved to the terminal, it can only be read. */
+export function Chat({ session, chat, drafts, request }: Props) {
   const { items, isTurnRunning } = chat.log;
   const { cards, isHeld, area } = useCards(useMemo(() => [session], [session]));
   const { box, content, fixed, isAtEnd, toEnd, stay } = useScroll(isHeld);
-  const [isMoving, setMoving] = useState(false);
   const hasMoved = session.interface === "terminal";
 
   useEffect(() => {
@@ -38,16 +31,7 @@ export function Chat({ session, chat, drafts, screen, request, onTerminal }: Pro
   }, [hasMoved, box]);
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col">
-      <SessionHeader session={session}>
-        {hasMoved ? (
-          <Button onClick={onTerminal}>Back to the terminal</Button>
-        ) : (
-          <Button isOff={session.worktree?.removed} onClick={() => setMoving(true)}>
-            Open in terminal
-          </Button>
-        )}
-      </SessionHeader>
+    <>
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={box}
@@ -107,15 +91,6 @@ export function Chat({ session, chat, drafts, screen, request, onTerminal }: Pro
           request={request}
         />
       )}
-      {isMoving && (
-        <MoveDialog
-          session={session}
-          hasDraft={!!drafts.get(session.id)?.trim()}
-          screen={screen}
-          request={request}
-          onClose={() => setMoving(false)}
-        />
-      )}
-    </main>
+    </>
   );
 }

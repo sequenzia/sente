@@ -2,6 +2,8 @@
 
 import type {
   Approval,
+  ChangedFile,
+  Changes,
   Entry,
   EventKind,
   OpenRequest,
@@ -61,6 +63,23 @@ export function question(fields: Partial<Question> = {}): Question {
     secret: false,
     ...fields,
   };
+}
+
+export function changes(fields: Partial<Changes> = {}): Changes {
+  return {
+    snapshot: "1",
+    branch: "sente/a",
+    shared: false,
+    commits: [],
+    since_start: [],
+    uncommitted: [],
+    problems: [],
+    ...fields,
+  };
+}
+
+export function changedFile(path: string, fields: Partial<ChangedFile> = {}): ChangedFile {
+  return { path, kind: { type: "changed" }, lines: { added: 1, removed: 0 }, ...fields };
 }
 
 /** Numbers events the way the daemon does. Pieces of something unfinished get no number. */

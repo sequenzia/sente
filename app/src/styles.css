@@ -12,13 +12,23 @@
   --color-waiting-ground: light-dark(#fff3e2, #2e2213);
   --color-working: light-dark(#1c5cc0, #82b4ff);
   --color-problem: light-dark(#b3261e, #ff9d92);
+  --color-added: light-dark(#17663a, #86d9a5);
+  --color-added-ground: light-dark(#e1f3e7, #13291d);
+  --color-removed-ground: light-dark(#fce8e6, #341a18);
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --animate-pulse-ring: pulse-ring 1.6s ease-in-out infinite;
+  --animate-late: late 0s 400ms backwards;
 
   @keyframes pulse-ring {
     50% {
       box-shadow: 0 0 0 4px --alpha(var(--color-working) / 25%);
+    }
+  }
+
+  @keyframes late {
+    from {
+      visibility: hidden;
     }
   }
 }

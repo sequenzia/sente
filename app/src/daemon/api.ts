@@ -64,7 +64,8 @@ export type ChangedLines = { added: number, removed: number, };
  */
 export type Changes = { 
 /**
- * Names exactly this state of the files. Older ones are forgotten after a while.
+ * Names exactly this state of the files, and stays the same until something changes. Older
+ * ones are forgotten after a while.
  */
 snapshot: string, 
 /**

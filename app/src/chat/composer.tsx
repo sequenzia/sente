@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "../button";
 import type { Reply, Request, SessionInfo } from "../daemon/api";
 import { messageOf } from "../daemon/connection";
@@ -14,6 +14,7 @@ interface Props {
 }
 
 export function Composer({ session, isTurnRunning, drafts, request }: Props) {
+  const box = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState(() => drafts.get(session.id) ?? "");
   const [isSending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -30,6 +31,9 @@ export function Composer({ session, isTurnRunning, drafts, request }: Props) {
       : isBusy
         ? "You can send a message when this turn ends"
         : `Message ${agentName(session.agent)}`;
+
+  // The user has just opened this chat, or has come back to it.
+  useEffect(() => box.current?.focus(), []);
 
   function change(text: string) {
     setDraft(text);
@@ -100,10 +104,9 @@ export function Composer({ session, isTurnRunning, drafts, request }: Props) {
         className="flex items-end gap-2 rounded-[14px] border border-line bg-card p-2 has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-offset-1 has-[textarea:focus]:outline-working"
       >
         <textarea
+          ref={box}
           aria-label="Message"
           rows={1}
-          // biome-ignore lint/a11y/noAutofocus: the user has just opened this chat
-          autoFocus
           placeholder={hint}
           readOnly={isSending || isClosed}
           value={draft}

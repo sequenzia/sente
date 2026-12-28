@@ -4,7 +4,7 @@ import type { SessionInfo } from "../daemon/api";
 import { session, text } from "../testing";
 import { TerminalView } from "./terminal-view";
 
-const view = (fields: Partial<SessionInfo>, isConnected = true, onChat?: () => void) =>
+const view = (fields: Partial<SessionInfo>, isConnected = true) =>
   text(
     renderToStaticMarkup(
       <TerminalView
@@ -12,7 +12,6 @@ const view = (fields: Partial<SessionInfo>, isConnected = true, onChat?: () => v
         terminals={{ openTerminal: () => ({ send() {}, close() {} }), copy() {} }}
         isConnected={isConnected}
         request={() => new Promise(() => {})}
-        onChat={onChat}
       />,
     ),
   );
@@ -28,9 +27,4 @@ test("nothing covers the terminal of an agent that runs or starts", () => {
   expect(view({ agent_running: false, state: { type: "starting" } })).not.toContain("again");
   // The page already says that there is no connection.
   expect(view({ agent_running: false }, false)).not.toContain("again");
-});
-
-test("the chat from before can be read, if there was one", () => {
-  expect(view({}, true, () => {})).toContain("Read the chat");
-  expect(view({})).not.toContain("Read the chat");
 });
