@@ -1,20 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { Change, ChangedFile, Changes } from "../daemon/api";
-import { changedFile, changes, text } from "../testing";
+import { changedFile, changes, session, text } from "../testing";
 import { ChangesView } from "./changes-view";
 import { ChangedContent } from "./file-change";
+import { FileList } from "./file-list";
 import { bytes } from "./files";
+import { PullRequestDialog } from "./pull-request-dialog";
+import type { CommitDraft } from "./steps";
+import { isSameState } from "./use-changes";
+import { Watch } from "./watch";
 
-const markup = (listed: Changes | null, problem: string | null = null) =>
+const markup = (
+  listed: Changes | null,
+  problem: string | null = null,
+  drafts = new Map<string, CommitDraft>(),
+) =>
   renderToStaticMarkup(
     <ChangesView
-      session="a"
-      listed={{ changes: listed, problem }}
+      session={session()}
+      listed={{ value: listed, problem }}
+      watch={
+        new Watch(
+          async () => changes(),
+          isSameState,
+          () => {},
+        )
+      }
+      drafts={drafts}
       isShown
       isConnected
       request={() => new Promise(() => {})}
-      onOutdated={() => {}}
     />,
   );
 
@@ -115,4 +131,59 @@ test("sizes are short", () => {
     "1 MB",
     `${(4.1).toLocaleString()} MB`,
   ]);
+});
+
+/** The files with a check mark in brackets. */
+const checked = (html: string) =>
+  [...html.matchAll(/<input type="checkbox"[^>]*>/g)].map(([box]) => {
+    const name = /aria-label="Commit ([^"]*)"/.exec(box)?.[1] ?? "";
+    return box.includes("checked") ? `[${name}]` : name;
+  });
+
+test("files can be left out of a commit, and out of nothing else", () => {
+  const files = [changedFile("a.ts"), changedFile("b.ts")];
+  const open = changes({ since_start: files, uncommitted: files });
+  const drafts = new Map([["a", { message: null, leftOut: new Set(["b.ts"]) }]]);
+  expect(checked(markup(open))).toEqual(["[a.ts]", "[b.ts]"]);
+  const html = markup(open, null, drafts);
+  expect(checked(html)).toEqual(["[a.ts]", "b.ts"]);
+  expect(text(html)).toContain("Fix the timetable Commit 1 file To sente/a, only on this computer");
+  expect(checked(markup(changes({ since_start: files })))).toEqual([]);
+});
+
+test("a pull request shows where it goes before it is opened", () => {
+  const dialog = (listed: Changes) =>
+    text(
+      renderToStaticMarkup(
+        <PullRequestDialog
+          session={session()}
+          changes={listed}
+          destination={{ branch: "sente/a", into: "main", repository: "me/ferry" }}
+          request={() => new Promise(() => {})}
+          onOpened={() => {}}
+          onOutdated={() => {}}
+          onClose={() => {}}
+        />,
+      ),
+    );
+  expect(dialog(changes())).toContain("From sente/a into main of me/ferry on GitHub.");
+  expect(dialog(changes())).not.toContain("Not in it");
+  expect(dialog(changes({ uncommitted: [changedFile("a.ts")] }))).toContain(
+    "Not in it: 1 file that you have not committed.",
+  );
+});
+
+test("the choice of files is locked while they are committed", () => {
+  const boxes = (isLocked: boolean) =>
+    renderToStaticMarkup(
+      <FileList
+        files={[changedFile("a.ts"), changedFile("b.ts")]}
+        current="a.ts"
+        onPick={() => {}}
+        choice={{ leftOut: new Set(["b.ts"]), isLocked, onToggle: () => {} }}
+      />,
+    ).match(/<input[^>]*>/g);
+  expect(boxes(true)).toHaveLength(2);
+  expect(boxes(true)?.every((box) => box.includes(" disabled"))).toBe(true);
+  expect(boxes(false)?.some((box) => box.includes(" disabled"))).toBe(false);
 });

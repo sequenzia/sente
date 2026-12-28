@@ -8,6 +8,7 @@ import type {
   EventKind,
   OpenRequest,
   Question,
+  Remote,
   SessionEvent,
   SessionInfo,
 } from "./daemon/api";
@@ -74,6 +75,18 @@ export function changes(fields: Partial<Changes> = {}): Changes {
     since_start: [],
     uncommitted: [],
     problems: [],
+    ...fields,
+  };
+}
+
+export function remote(fields: Partial<Remote> = {}): Remote {
+  return {
+    address: "https://example.com/me/ferry.git",
+    branch: "sente/a",
+    default_branch: "main",
+    unpushed: { type: "nothing" },
+    refusal: null,
+    pull_requests: { type: "available", data: { repository: "me/ferry", open: null } },
     ...fields,
   };
 }

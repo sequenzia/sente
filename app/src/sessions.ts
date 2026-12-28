@@ -41,9 +41,14 @@ export function isRunning({ state }: SessionInfo): boolean {
   return state.type === "starting" || state.type === "working";
 }
 
+/** The agent is at work, or waits for an answer before it goes on. */
+export function isInTurn(session: SessionInfo): boolean {
+  return isRunning(session) || session.state.type === "needs_you";
+}
+
 /** Whether something would be cut off if this session's agent stopped now. */
 export function isAtWork(session: SessionInfo): boolean {
-  return isRunning(session) || session.state.type === "needs_you" || session.background.length > 0;
+  return isInTurn(session) || session.background.length > 0;
 }
 
 /** Problems first, then what is running, new replies, and the rest. */

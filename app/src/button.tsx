@@ -44,3 +44,17 @@ export function Button({
     </button>
   );
 }
+
+interface LinkProps {
+  /** Of a web page, which the window opens in the browser. */
+  address: string;
+  children: ReactNode;
+}
+
+export function ButtonLink({ address, children }: LinkProps) {
+  return (
+    <a href={address} className={`flex items-center ${LOOKS.plain}`}>
+      {children}
+    </a>
+  );
+}

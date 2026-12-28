@@ -52,6 +52,22 @@
   code {
     @apply font-mono;
   }
+
+  /* On a Mac, a window in the background would show the native one without its box. */
+  input[type="checkbox"] {
+    @apply grid size-4 flex-none appearance-none place-content-center rounded-[5px] border border-soft bg-card checked:border-ink checked:bg-ink disabled:opacity-50;
+
+    &:checked::before {
+      /* The pointer must not be on it. When it goes away, nobody would hear that the pointer left. */
+      @apply pointer-events-none size-2.5 bg-ground;
+      content: "";
+      clip-path: polygon(16% 44%, 0 62%, 38% 94%, 100% 22%, 82% 6%, 36% 62%);
+
+      @media (forced-colors: active) {
+        background: CanvasText;
+      }
+    }
+  }
 }
 
 @layer components {

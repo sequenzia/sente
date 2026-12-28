@@ -1,6 +1,7 @@
 import { Activity, useState } from "react";
 import { Button } from "./button";
 import { ChangesView } from "./changes/changes-view";
+import type { CommitDraft } from "./changes/steps";
 import { useChanges } from "./changes/use-changes";
 import { Chat } from "./chat/chat";
 import { MoveDialog } from "./chat/move-dialog";
@@ -18,6 +19,7 @@ interface Props {
   session: SessionInfo;
   chat: OpenChat;
   drafts: Map<string, string>;
+  commitDrafts: Map<string, CommitDraft>;
   terminals: Terminals;
   isConnected: boolean;
   /** What the agent should know about its terminal, in case the chat moves there. */
@@ -27,7 +29,7 @@ interface Props {
 
 /** The session that is open. Give it the session's ID as its key, because it keeps state about it. */
 export function SessionView(props: Props) {
-  const { session, chat, drafts, terminals, isConnected, screen, request } = props;
+  const { session, chat, drafts, commitDrafts, terminals, isConnected, screen, request } = props;
   const [view, setView] = useState<View>("agent");
   const [isMoving, setMoving] = useState(false);
   const isShown = view === "changes";
@@ -44,7 +46,7 @@ export function SessionView(props: Props) {
   if (!isChat && hasChat) {
     views.push({ value: "chat", name: "Chat" });
   }
-  views.push({ value: "changes", name: "Changes", count: listed.changes?.since_start.length });
+  views.push({ value: "changes", name: "Changes", count: listed.value?.since_start.length });
 
   const chatView = <Chat session={session} chat={chat} drafts={drafts} request={request} />;
   return (
@@ -70,12 +72,13 @@ export function SessionView(props: Props) {
       )}
       <Activity mode={isShown ? "visible" : "hidden"}>
         <ChangesView
-          session={session.id}
+          session={session}
           listed={listed}
+          watch={watch}
+          drafts={commitDrafts}
           isShown={isShown}
           isConnected={isConnected}
           request={request}
-          onOutdated={watch.refresh}
         />
       </Activity>
       {isMoving && (

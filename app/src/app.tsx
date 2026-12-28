@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "./button";
+import type { CommitDraft } from "./changes/steps";
 import { SessionList } from "./chat/session-list";
 import type { Request } from "./daemon/api";
 import type { Daemon, Status } from "./daemon/connection";
@@ -23,6 +24,7 @@ export function App({ daemon, shell }: Props) {
     daemon.snapshot,
   );
   const [drafts] = useState(() => new Map<string, string>());
+  const [commitDrafts] = useState(() => new Map<string, CommitDraft>());
   const [isNew, setNew] = useState(false);
   const request = useCallback((request: Request) => daemon.request(request), [daemon]);
   const onOpen = useCallback((session: string | null) => daemon.open(session), [daemon]);
@@ -71,6 +73,7 @@ export function App({ daemon, shell }: Props) {
                 session={open}
                 chat={chat}
                 drafts={drafts}
+                commitDrafts={commitDrafts}
                 terminals={shell}
                 isConnected={status.type === "connected"}
                 screen={screen}

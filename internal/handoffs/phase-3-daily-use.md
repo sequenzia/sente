@@ -130,6 +130,21 @@ What we learned:
 - Clients that look often need to know whether anything has changed. The daemon now gives the same state of the files the same snapshot name, also when two clients ask at the same time.
 - With `content-visibility: auto`, the page guesses the height of what it has not drawn. A guess of one row per line was wrong for wrapped lines, and the page jumped by up to 2,000 pixels while scrolling. The view now counts the rows from the measured width.
 
+**Step 8, commit, push and pull request in the app,** built on 2026-12-27 and checked in Chrome, in WebKit and in the Mac app itself, with stand-in agents, a local folder as the remote and a stand-in for `gh`:
+
+- A panel below the files has all three steps. The next one stands out, and one that is not possible says why. The panel's height does not depend on its texts, so no button moves. A long message, such as that of a failing hook, lies over the end of the file list.
+- Each file that is not committed has a check box. The message and the choice of files are kept while other sessions are open, and are gone after quitting.
+- Sente asks the server only when the user opens the changes or the branch has new commits. If the server cannot answer, the user sees why and can ask again.
+- The dialog for the pull request says where it goes, who can see it and how many files are not in it. After a failure it stays open with its text.
+- Someone who commits sees the result at once, also while the pointer keeps the list as it is.
+- 41 deliberate mistakes were put into copies of the UI code. The tests notice all of them, two only after tests were added.
+
+What we learned:
+
+- A native check box loses its box in WebKit while the window is in the background, so Sente draws its own.
+- React hears that the pointer left an area only from the element under the pointer. The check mark was a `::before` that disappeared under the pointer, so the list stayed held and showed the old state after a commit.
+- Text has different heights in Chrome and WebKit. Rows that are not always drawn need a fixed height.
+
 ## Checks
 
 For each one, first show that the check can fail.

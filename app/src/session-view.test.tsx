@@ -21,6 +21,7 @@ const view = (fields: Partial<SessionInfo>, ...entries: Entry[]) =>
       session={session(fields)}
       chat={{ session: "a", log: add(EMPTY, numbered(entries)), problem: null }}
       drafts={new Map()}
+      commitDrafts={new Map()}
       terminals={{ openTerminal: () => ({ send() {}, close() {} }), copy() {} }}
       isConnected
       screen={() => ({ size: { columns: 100, rows: 30 }, colors: null })}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Reply, Request, SessionInfo } from "../daemon/api";
+import type { Changes, Reply, Request, SessionInfo } from "../daemon/api";
 import { isRunning } from "../sessions";
-import { ChangesWatch, type Listed } from "./watch";
+import { type Known, UNKNOWN, Watch } from "./watch";
 
 /** How long to wait between two looks at the files of an agent that is at work, in milliseconds. */
 const LOOK_AGAIN_AFTER = 3000;
@@ -16,7 +16,7 @@ interface Options {
 
 /** What a session has changed. Give the component that uses this the session's ID as its key. */
 export function useChanges({ session, isConnected, isShown, request }: Options) {
-  const [listed, setListed] = useState<Listed>({ changes: null, problem: null });
+  const [listed, setListed] = useState<Known<Changes>>(UNKNOWN);
   const { id, state, worktree } = session;
   const watch = useMemo(() => {
     const ask = async () => {
@@ -26,7 +26,7 @@ export function useChanges({ session, isConnected, isShown, request }: Options) 
       }
       return reply.data;
     };
-    return new ChangesWatch(ask, setListed);
+    return new Watch(ask, isSameState, setListed);
   }, [id, request]);
 
   // The files have probably changed when a turn ends. Nothing tells us when someone else edits them.
@@ -66,4 +66,13 @@ export function useChanges({ session, isConnected, isShown, request }: Options) 
   }, [watch, isWatching]);
 
   return { listed, watch };
+}
+
+/** The snapshot covers the files and the commits. */
+export function isSameState(a: Changes, b: Changes): boolean {
+  return (
+    a.snapshot === b.snapshot &&
+    a.branch === b.branch &&
+    a.problems.join("\n") === b.problems.join("\n")
+  );
 }
